@@ -9,11 +9,12 @@ from sqlalchemy.orm import Session, joinedload
 from app.api.deps import get_current_user, get_db, require_admin
 from app.config import settings
 from app.core.uploads import read_image_upload
-from app.models.task import CheckItemStatus, ChecklistItem, Task, TaskStatus
-from app.models.user import User, UserRole, UserStatus
+from app.models.task import CheckItemStatus, ChecklistItem, Task, TaskKind, TaskStatus
+from app.models.user import User, UserRole
 from app.models.work_permit import PERMIT_DURATION_HOURS, PermitStatus, PermitType, WorkPermit
 from app.schemas.task import TaskCreate, TaskFromAI, TaskOut
 from app.services.area_scope import ensure_active_area, ensure_area_access, managed_area_ids
+from app.services.task_assignment import assignable_people, require_assignable, require_task_operator
 from app.services.task_context import clean_task_context_text, resolve_project_name
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
@@ -59,15 +60,6 @@ def save_required_permits(task: Task, permits: list[dict]) -> None:
     task.required_permits = json.dumps(permits, ensure_ascii=False)
 
 
-def get_assignable_inspector(db: Session, user_id: int) -> User:
-    assignee = db.query(User).filter(User.id == user_id).first()
-    if not assignee:
-        raise HTTPException(status_code=404, detail="Assignee not found")
-    if assignee.role != UserRole.INSPECTOR or assignee.status != UserStatus.APPROVED:
-        raise HTTPException(status_code=400, detail="Assignee must be an approved inspector")
-    return assignee
-
-
 def required_permits_ready(task: Task) -> bool:
     return all(
         permit.get("permit_id") and permit.get("photo_url")
@@ -76,6 +68,7 @@ def required_permits_ready(task: Task) -> bool:
 
 
 def refresh_task_status(db: Session, task: Task) -> None:
+    db.flush()
     total = db.query(ChecklistItem).filter(ChecklistItem.task_id == task.id).count()
     checked = (
         db.query(ChecklistItem)
@@ -105,8 +98,10 @@ def create_task(
 ):
     ensure_active_area(db, data.area_id)
     ensure_area_access(db, current_user, data.area_id)
-    get_assignable_inspector(db, data.assignee_id)
+    kind = TaskKind(data.kind)
+    require_assignable(db, data.assignee_id, data.area_id, kind)
     task = Task(
+        kind=kind.value,
         title=data.title,
         description=data.description,
         area_id=data.area_id,
@@ -144,8 +139,9 @@ def create_task_from_ai(
 ):
     ensure_active_area(db, data.area_id)
     ensure_area_access(db, current_user, data.area_id)
-    get_assignable_inspector(db, data.assignee_id)
+    require_assignable(db, data.assignee_id, data.area_id, TaskKind.SAFETY)
     task = Task(
+        kind=TaskKind.SAFETY.value,
         title=data.title,
         description=data.description,
         area_id=data.area_id,
@@ -194,6 +190,23 @@ def list_tasks(
     return query.order_by(Task.created_at.desc()).all()
 
 
+@router.get("/assignees")
+def list_task_assignees(
+    area_id: int,
+    kind: TaskKind,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    if kind == TaskKind.LEGACY:
+        raise HTTPException(422, "请选择安全或质量任务")
+    ensure_active_area(db, area_id)
+    ensure_area_access(db, current_user, area_id)
+    return [
+        {"id": person.id, "real_name": person.real_name, "username": person.username}
+        for person in assignable_people(db, area_id, kind).order_by(User.real_name, User.id).all()
+    ]
+
+
 @router.get("/{task_id}", response_model=TaskOut)
 def get_task(
     task_id: int,
@@ -228,8 +241,9 @@ async def check_item(
         raise HTTPException(status_code=404, detail="Checklist item not found")
 
     task = db.query(Task).filter(Task.id == task_id).first()
-    if not task or task.assignee_id != current_user.id:
-        raise HTTPException(status_code=403, detail="No access to this task")
+    require_task_operator(task, current_user)
+    if item.status == CheckItemStatus.CHECKED:
+        return {"message": "Checklist item already checked", "photo_urls": (item.photo_url or "").split(",")}
 
     upload_dir = os.path.join(settings.UPLOAD_DIR, "checklist", str(task_id))
     os.makedirs(upload_dir, exist_ok=True)
@@ -274,8 +288,7 @@ async def add_photo_to_item(
         raise HTTPException(status_code=404, detail="Checklist item not found")
 
     task = db.query(Task).filter(Task.id == task_id).first()
-    if not task or task.assignee_id != current_user.id:
-        raise HTTPException(status_code=403, detail="No access to this task")
+    require_task_operator(task, current_user)
 
     upload_dir = os.path.join(settings.UPLOAD_DIR, "checklist", str(task_id))
     os.makedirs(upload_dir, exist_ok=True)
@@ -306,8 +319,7 @@ async def upload_required_permit_photo(
     current_user: User = Depends(get_current_user),
 ):
     task = db.query(Task).filter(Task.id == task_id).first()
-    if not task or task.assignee_id != current_user.id:
-        raise HTTPException(status_code=403, detail="No access to this task")
+    require_task_operator(task, current_user, permit=True)
 
     required_permits = load_required_permits(task)
     if permit_index < 0 or permit_index >= len(required_permits):

@@ -24,7 +24,9 @@ from app.models.work_permit import WorkPermit
 
 router = APIRouter(prefix="/api/safety-logs", tags=["safety-logs"])
 
-TEMPLATE_PATH = Path(__file__).resolve().parents[2] / "mobile" / "施工安全日志模板.docx"
+_PREFERRED_TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "templates" / "施工安全日志模板.docx"
+_LEGACY_TEMPLATE_PATH = Path(__file__).resolve().parents[2] / "mobile" / "施工安全日志模板.docx"
+TEMPLATE_PATH = _PREFERRED_TEMPLATE_PATH if _PREFERRED_TEMPLATE_PATH.exists() else _LEGACY_TEMPLATE_PATH
 WEEKDAY_LABELS = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
 PERMIT_LABELS = {
     "hot_work_level1": "一级动火作业票",

@@ -10,6 +10,7 @@ from app.database import Base
 class UserRole(str, enum.Enum):
     ADMIN = "admin"
     INSPECTOR = "inspector"
+    CONSTRUCTOR = "constructor"
     EXTERNAL = "external"
 
 

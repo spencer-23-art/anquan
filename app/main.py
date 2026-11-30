@@ -63,7 +63,11 @@ def init_admin():
 
 
 def ensure_runtime_schema():
-    """Add lightweight SQLite columns for existing installations."""
+    """Add fields without rewriting existing tasks or their assignees."""
+    if engine.dialect.name == "postgresql":
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'CONSTRUCTOR'"))
+            conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS kind VARCHAR(16) NOT NULL DEFAULT 'legacy'"))
     if not settings.DATABASE_URL.startswith("sqlite"):
         return
 
@@ -85,6 +89,8 @@ def ensure_runtime_schema():
 
         if "tasks" in table_names:
             task_columns = {column["name"] for column in inspector.get_columns("tasks")}
+            if "kind" not in task_columns:
+                conn.execute(text("ALTER TABLE tasks ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'legacy'"))
             if "required_permits" not in task_columns:
                 conn.execute(text("ALTER TABLE tasks ADD COLUMN required_permits TEXT"))
             if "project_name" not in task_columns:
@@ -243,11 +249,17 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan, title="SafeInspect API")
 
-cors_origins = [
+_configured_origins = [
     origin.strip()
     for origin in str(settings.CORS_ORIGINS or "").split(",")
     if origin.strip()
 ]
+_webview_shell_origins = [
+    "capacitor://localhost",
+    "https://localhost",
+    "http://localhost",
+]
+cors_origins = list(dict.fromkeys([*_configured_origins, *_webview_shell_origins]))
 
 app.add_middleware(
     CORSMiddleware,

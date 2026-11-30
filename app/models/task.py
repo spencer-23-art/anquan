@@ -13,6 +13,12 @@ class TaskStatus(str, enum.Enum):
     COMPLETED = "completed"
 
 
+class TaskKind(str, enum.Enum):
+    SAFETY = "safety"
+    QUALITY = "quality"
+    LEGACY = "legacy"
+
+
 class CheckItemStatus(str, enum.Enum):
     PENDING = "pending"
     CHECKED = "checked"
@@ -37,6 +43,7 @@ class Task(Base):
     assignee_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     creator_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     status = Column(SAEnum(TaskStatus), default=TaskStatus.PENDING, nullable=False)
+    kind = Column(String(16), nullable=False, default=TaskKind.LEGACY.value, server_default=TaskKind.LEGACY.value)
     ai_session_id = Column(String(64), nullable=True)
     required_permits = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)

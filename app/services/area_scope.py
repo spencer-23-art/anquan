@@ -31,7 +31,7 @@ def managed_area_ids(db: Session, user: User) -> list[int] | None:
     if user.role not in (UserRole.ADMIN, UserRole.EXTERNAL):
         return []
     if user.managed_area_id is None:
-        return None if user.role == UserRole.ADMIN else []
+        return []
     return collect_descendant_area_ids(db, user.managed_area_id)
 
 

@@ -1,5 +1,6 @@
 # Environment
 .env
+!frontend-vben/apps/web-antd/.env
 
 # Python
 __pycache__/
@@ -21,7 +22,9 @@ frontend/node_modules/
 frontend/dist/
 
 # Runtime data
+data/
 uploads/
+/app/static/
 safeinspect.db
 *.db
 *.zip
@@ -33,3 +36,14 @@ safeinspect.db
 
 # Windows accident file
 nul
+
+# Android build and signing
+web-shell/android/.gradle/
+web-shell/android/**/build/
+web-shell/android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.mobileprovision

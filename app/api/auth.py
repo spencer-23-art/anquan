@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 import unicodedata
 
-from app.api.deps import get_db
+from app.api.deps import get_current_user, get_db
 from app.core.security import create_access_token, hash_password, verify_password
 from app.models.user import User, UserRole, UserStatus
 from app.schemas.user import Token, UserLogin, UserOut, UserRegister
@@ -98,3 +98,8 @@ def login(data: UserLogin, db: Session = Depends(get_db)):
     _clear_login_failures(data.username)
     token = create_access_token(data={"sub": str(user.id)})
     return Token(access_token=token, user=UserOut.model_validate(user))
+
+
+@router.get("/me", response_model=UserOut)
+def current_account(user: User = Depends(get_current_user)):
+    return user

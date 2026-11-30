@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class AIProviderConfigInput(BaseModel):
@@ -65,6 +65,8 @@ class AICreatePermitData(BaseModel):
     photo_url: Optional[str] = None
     reason: Optional[str] = None
     description: Optional[str] = None
+    covered_by_existing_permit: bool = Field(default=False, exclude=True)
+    existing_permit_match: Optional[dict] = Field(default=None, exclude=True)
 
 
 class AICreateTaskRequest(BaseModel):

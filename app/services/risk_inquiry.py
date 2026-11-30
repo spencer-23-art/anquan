@@ -6,6 +6,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from app.services import ai_config_service
+from app.services.ai_json_recovery import looks_like_raw_json, parse_ai_json_response, strip_ai_wrappers
 
 _sessions: dict[str, list[dict]] = {}
 
@@ -845,15 +846,15 @@ def chat(
             messages=api_messages,
             provider_id=provider_id,
             temperature=0.1,
-            max_tokens=4000,
+            max_tokens=4096,
             timeout=120.0,
         )
-        raw_content = result["choices"][0]["message"]["content"]
-        ai_content = _normalize_ai_content(raw_content)
-
-        try:
-            parsed = json.loads(ai_content)
-        except json.JSONDecodeError:
+        raw_content = result["choices"][0]["message"].get("content") or ""
+        ai_content = strip_ai_wrappers(raw_content)
+        parsed = parse_ai_json_response(raw_content)
+        if parsed is None:
+            if not ai_content or looks_like_raw_json(ai_content):
+                raise ValueError("AI 返回结果不完整或被截断，请重试（或精简场景描述后重试）")
             parsed = {"type": "question", "content": ai_content}
 
         if parsed.get("type") == "checklist":

@@ -1,12 +1,15 @@
 # ---- Stage 1: Build frontend ----
-FROM node:20-alpine AS frontend-builder
+FROM node:24-alpine AS frontend-builder
 
 WORKDIR /app/frontend
-COPY frontend/package.json frontend/package-lock.json ./
-RUN npm config set registry https://registry.npmmirror.com
-RUN npm ci
-COPY frontend/ ./
-RUN npm run build
+ENV CI=true
+ENV DISABLE_TELEMETRY=1
+RUN npm install --global pnpm@10.33.4
+COPY frontend-vben/ ./
+RUN pnpm install --frozen-lockfile
+ARG VITE_BASE_PATH=/
+ENV VITE_BASE=${VITE_BASE_PATH}
+RUN pnpm -F @vben/web-antd run build
 
 # ---- Stage 2: Python runtime ----
 FROM python:3.12-slim
@@ -27,10 +30,10 @@ RUN pip config set global.index-url https://mirrors.aliyun.com/pypi/simple/ \
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app/ ./app/
-COPY mobile/施工安全日志模板.docx ./mobile/施工安全日志模板.docx
+COPY app/templates/ ./app/templates/
 
 # Copy frontend build output
-COPY --from=frontend-builder /app/frontend/dist /app/app/static
+COPY --from=frontend-builder /app/frontend/apps/web-antd/dist /app/app/static
 
 EXPOSE 8000
 

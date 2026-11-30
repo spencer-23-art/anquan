@@ -10,8 +10,9 @@ from app.api.deps import get_current_user, get_db, require_admin
 from app.models.ai_analysis_history import AIAnalysisHistory
 from app.models.area import Area
 from app.models.system_config import SystemConfig
-from app.models.task import ChecklistItem, Severity, Task
-from app.models.user import User, UserRole, UserStatus
+from app.models.task import ChecklistItem, Severity, Task, TaskKind
+from app.models.user import User
+from app.services.task_assignment import require_assignable
 from app.models.work_permit import WARNING_THRESHOLD_PERCENT, PermitStatus, PermitType, WorkPermit
 from app.schemas.system_config import (
     AIAnalysisHistoryOut,
@@ -749,11 +750,7 @@ def create_task_from_ai(
     try:
         ensure_active_area(db, data.area_id)
         ensure_area_access(db, current_user, data.area_id)
-        assignee = db.query(User).filter(User.id == data.assignee_id).first()
-        if not assignee:
-            raise HTTPException(status_code=404, detail="Assignee not found")
-        if assignee.role != UserRole.INSPECTOR or assignee.status != UserStatus.APPROVED:
-            raise HTTPException(status_code=400, detail="Assignee must be an approved inspector")
+        require_assignable(db, data.assignee_id, data.area_id, TaskKind.SAFETY)
         area = db.query(Area).filter(Area.id == data.area_id).first()
         if not area:
             raise HTTPException(status_code=404, detail="Area not found")
@@ -777,6 +774,7 @@ def create_task_from_ai(
             PermitType(permit.type)
 
         task = Task(
+            kind=TaskKind.SAFETY.value,
             title=title,
             description=build_task_description("Generated from AI session", data.session_id, work_point, process_name),
             area_id=data.area_id,

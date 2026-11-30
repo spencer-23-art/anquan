@@ -2,12 +2,13 @@ import json
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import get_current_user, get_db, require_admin
 from app.models.ai_analysis_history import AIAnalysisHistory
-from app.models.task import ChecklistItem, Severity, Task
-from app.models.user import User, UserRole, UserStatus
+from app.models.task import ChecklistItem, Severity, Task, TaskKind
+from app.models.user import User
+from app.services.task_assignment import require_assignable
 from app.schemas.system_config import (
     AIAnalysisHistoryOut,
     AIChatMessage,
@@ -39,16 +40,19 @@ def _history_payload_for_response(history: AIAnalysisHistory) -> dict:
     try:
         payload = json.loads(history.payload)
     except json.JSONDecodeError:
-        payload = {"type": "checklist", "summary": history.title, "items": [], "permits": []}
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
 
     payload["type"] = payload.get("type") or "checklist"
     payload["summary"] = payload.get("summary") or history.title
-    payload["items"] = payload.get("items") or []
+    if not isinstance(payload.get("items"), list):
+        payload["items"] = []
     payload["permits"] = []
     return payload
 
 
-def _history_out(history: AIAnalysisHistory) -> AIAnalysisHistoryOut:
+def _history_out(history: AIAnalysisHistory, include_payload: bool = True) -> AIAnalysisHistoryOut:
     payload = _history_payload_for_response(history)
     return AIAnalysisHistoryOut(
         id=history.id,
@@ -60,7 +64,7 @@ def _history_out(history: AIAnalysisHistory) -> AIAnalysisHistoryOut:
         item_count=len(payload.get("items", [])),
         permit_count=0,
         created_at=history.created_at,
-        payload=payload,
+        payload=payload if include_payload else {},
     )
 
 
@@ -90,14 +94,14 @@ def _save_quality_history(
 def list_quality_analysis_history(
     area_id: int | None = None,
     limit: int = 200,
+    include_payload: bool = True,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     cutoff = local_now() - timedelta(days=AI_HISTORY_RETENTION_DAYS)
-    _cleanup_history(db)
-    db.commit()
-
-    query = db.query(AIAnalysisHistory).filter(
+    query = db.query(AIAnalysisHistory).options(
+        joinedload(AIAnalysisHistory.area), joinedload(AIAnalysisHistory.creator)
+    ).filter(
         AIAnalysisHistory.module == QUALITY_MODULE,
         AIAnalysisHistory.created_at >= cutoff,
     )
@@ -113,7 +117,28 @@ def list_quality_analysis_history(
         .limit(max(1, min(limit, 200)))
         .all()
     )
-    return [_history_out(history) for history in histories]
+    return [_history_out(history, include_payload) for history in histories]
+
+
+@router.get("/history/{history_id}", response_model=AIAnalysisHistoryOut)
+def get_quality_analysis_history(
+    history_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    cutoff = local_now() - timedelta(days=AI_HISTORY_RETENTION_DAYS)
+    query = db.query(AIAnalysisHistory).filter(
+        AIAnalysisHistory.id == history_id,
+        AIAnalysisHistory.module == QUALITY_MODULE,
+        AIAnalysisHistory.created_at >= cutoff,
+    )
+    allowed_ids = managed_area_ids(db, current_user)
+    if allowed_ids is not None:
+        query = query.filter(AIAnalysisHistory.area_id.in_(allowed_ids))
+    history = query.first()
+    if not history:
+        raise HTTPException(status_code=404, detail="Quality history not found")
+    return _history_out(history)
 
 
 @router.delete("/history/{history_id}")
@@ -198,16 +223,13 @@ def create_task_from_quality_ai(
     try:
         ensure_active_area(db, data.area_id)
         ensure_area_access(db, current_user, data.area_id)
-        assignee = db.query(User).filter(User.id == data.assignee_id).first()
-        if not assignee:
-            raise HTTPException(status_code=404, detail="Assignee not found")
-        if assignee.role != UserRole.INSPECTOR or assignee.status != UserStatus.APPROVED:
-            raise HTTPException(status_code=400, detail="Assignee must be an approved inspector")
+        require_assignable(db, data.assignee_id, data.area_id, TaskKind.QUALITY)
         project_name = resolve_project_name(db, data.area_id, data.project_name)
         work_point = clean_task_context_text(data.work_point)
         process_name = clean_task_context_text(data.process_name)
 
         task = Task(
+            kind=TaskKind.QUALITY.value,
             title=title,
             description=build_task_description("Generated from quality AI session", data.session_id, work_point, process_name),
             area_id=data.area_id,

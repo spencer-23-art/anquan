@@ -7,7 +7,7 @@ from app.api.deps import get_current_user, get_db, require_admin
 from app.config import settings
 from app.models.area import Area
 from app.models.fine_ticket import FineTicket
-from app.models.task import Task
+from app.models.task import Task, TaskStatus
 from app.models.user import User, UserRole, UserStatus
 from app.models.work_permit import WorkPermit
 from app.schemas.user import UserOut, UserPermissionUpdate
@@ -109,11 +109,15 @@ def update_user_permissions(
         ensure_area_access(db, current_user, data.managed_area_id)
     if data.role == UserRole.ADMIN and user.username != settings.ADMIN_USERNAME and not data.managed_area_id:
         raise HTTPException(status_code=400, detail="Admin users must have a managed area")
-    if data.role == UserRole.EXTERNAL and not data.managed_area_id:
-        raise HTTPException(status_code=400, detail="External users must have a managed area")
+    if data.role in (UserRole.EXTERNAL, UserRole.CONSTRUCTOR) and not data.managed_area_id:
+        raise HTTPException(status_code=400, detail="请为该岗位选择负责区域")
+    if data.role != user.role and db.query(Task.id).filter(
+        Task.assignee_id == user.id, Task.status != TaskStatus.COMPLETED,
+    ).first():
+        raise HTTPException(409, "该人员还有未完成的任务，完成后再变更岗位")
 
     user.role = data.role
-    user.managed_area_id = data.managed_area_id if data.role in (UserRole.ADMIN, UserRole.EXTERNAL) else None
+    user.managed_area_id = data.managed_area_id
     if data.status:
         user.status = data.status
 

@@ -23,7 +23,13 @@ from app.models.work_permit import (
 from app.schemas.work_permit import WorkPermitOut, WorkPermitRenewalOut, WorkPermitWarning
 from app.services.area_scope import ensure_active_area, ensure_area_access, is_area_scoped_user, managed_area_ids
 
-router = APIRouter(prefix="/api/permits", tags=["permits"])
+
+def require_permit_role(current_user: User = Depends(get_current_user)) -> None:
+    if current_user.role == UserRole.CONSTRUCTOR:
+        raise HTTPException(403, "施工员通过质量任务提交证据，不办理安全作业票")
+
+
+router = APIRouter(prefix="/api/permits", tags=["permits"], dependencies=[Depends(require_permit_role)])
 
 
 def local_now() -> datetime:

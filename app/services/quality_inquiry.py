@@ -6,6 +6,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from app.services import ai_config_service
+from app.services.ai_json_recovery import looks_like_raw_json, parse_ai_json_response, strip_ai_wrappers
 
 _sessions: dict[str, list[dict]] = {}
 
@@ -42,7 +43,7 @@ SYSTEM_PROMPT = """
 
 输出约束：
 1. permits 必须是空数组 []，质量控制不生成作业许可。
-2. items 根据工序复杂度输出足够数量，不要固定为 12 条；一般工序 8 到 16 条，复杂工序可输出 16 到 24 条，覆盖材料进场、施工准备、过程控制、实测实量、隐蔽验收、试验检测、成品保护、资料闭环。
+2. items 根据工序复杂度控制数量，一般工序 6 到 12 条，复杂工序 10 到 16 条，每条简明扼要、直接可执行，避免冗长重复，覆盖材料进场、施工准备、过程控制、实测实量、隐蔽验收、试验检测、成品保护、资料闭环。
 3. severity 只能是 low / medium / high。
 4. 所有内容必须是简体中文，语言要能直接给现场人员执行。
 5. inspection_points 要写清楚怎么查、查什么标准，不要只写“检查质量”。
@@ -485,14 +486,15 @@ def chat(
             messages=messages,
             provider_id=provider_id,
             temperature=0.1,
-            max_tokens=3500,
+            max_tokens=4096,
             timeout=120.0,
         )
-        raw_content = result["choices"][0]["message"]["content"]
-        ai_content = _normalize_ai_content(raw_content)
-        try:
-            parsed = json.loads(ai_content)
-        except json.JSONDecodeError:
+        raw_content = result["choices"][0]["message"].get("content") or ""
+        ai_content = strip_ai_wrappers(raw_content)
+        parsed = parse_ai_json_response(raw_content)
+        if parsed is None:
+            if not ai_content or looks_like_raw_json(ai_content):
+                raise ValueError("AI 返回结果不完整或被截断，请重试（或精简场景描述后重试）")
             parsed = {"type": "question", "content": ai_content}
 
         if parsed.get("type") == "checklist":

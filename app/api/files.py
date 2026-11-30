@@ -88,6 +88,9 @@ def can_access_upload(db: Session, user: User, upload_url: str) -> bool:
             return True
         return False
 
+    if user.role == UserRole.CONSTRUCTOR:
+        return task_query.filter(Task.assignee_id == user.id).first() is not None
+
     if user.role == UserRole.INSPECTOR:
         if permit_query.filter(
             or_(
