@@ -1,0 +1,9 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="enterprise_push" android:enabled="true"
+        android:icon="@drawable/ic_enterprise_notification"
+        android:shortcutShortLabel="@string/enterprise_push_shortcut">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="com.huating.safeinspect"
+            android:targetClass="com.huating.safeinspect.EnterprisePushActivity" />
+    </shortcut>
+</shortcuts>

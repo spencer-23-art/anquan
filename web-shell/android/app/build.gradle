@@ -4,14 +4,18 @@ plugins {
 
 def signingFile = providers.environmentVariable('ANDROID_KEYSTORE_PATH')
 def signingPassword = providers.environmentVariable('ANDROID_SIGNING_PASSWORD')
+def pushAar = providers.gradleProperty('enterprisePushAar')
+if (pushAar.isPresent() && !file(pushAar.get()).isFile()) {
+    throw new GradleException('enterprisePushAar must point to the supplied enterprise-push AAR')
+}
 
 android {
     namespace 'com.huating.safeinspect'
-    compileSdk 35
+    compileSdk (pushAar.isPresent() ? 36 : 35)
 
     defaultConfig {
         applicationId 'com.huating.safeinspect'
-        minSdk 24
+        minSdk (pushAar.isPresent() ? 26 : 24)
         targetSdk 35
         versionCode providers.gradleProperty('appVersionCode').orElse('10001').get().toInteger()
         versionName providers.gradleProperty('appVersionName').orElse('1.0.0').get()
@@ -41,10 +45,24 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
+    if (pushAar.isPresent()) {
+        sourceSets {
+            main.java.srcDir 'src/enterprisePush/java'
+            main.res.srcDir 'src/enterprisePush/res'
+            debug.manifest.srcFile 'src/enterprisePush/AndroidManifest.xml'
+            release.manifest.srcFile 'src/enterprisePush/AndroidManifest.xml'
+        }
+    }
 }
 
 dependencies {
     implementation 'androidx.core:core:1.15.0'
-    implementation 'androidx.webkit:webkit:1.12.1'
+    implementation (pushAar.isPresent() ? 'androidx.webkit:webkit:1.14.0' : 'androidx.webkit:webkit:1.12.1')
+    if (pushAar.isPresent()) {
+        implementation files(pushAar.get())
+        implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+        implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+    }
     testImplementation 'junit:junit:4.13.2'
 }

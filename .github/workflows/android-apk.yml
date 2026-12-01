@@ -39,10 +39,10 @@ jobs:
         run: |
           set -euo pipefail
           sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          if [[ ! -f "$sdk/platforms/android-35/android.jar" || ! -x "$sdk/build-tools/35.0.0/apksigner" ]]; then
+          if [[ ! -f "$sdk/platforms/android-36/android.jar" || ! -x "$sdk/build-tools/35.0.0/apksigner" ]]; then
             manager="$(find "$sdk/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
             test -x "$manager"
-            "$manager" --sdk_root="$sdk" 'platforms;android-35' 'build-tools;35.0.0'
+            "$manager" --sdk_root="$sdk" 'platforms;android-36' 'build-tools;35.0.0'
           fi
           printf 'ANDROID_HOME=%s\n' "$sdk" >> "$GITHUB_ENV"
 
@@ -59,7 +59,10 @@ jobs:
           trap 'rm -f -- "$ANDROID_KEYSTORE_PATH"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
           unset KEYSTORE_BASE64
+          aar="$PWD/app/libs/enterprise-push-0.1.0.aar"
+          printf '%s  %s\n' '2fcdb01f200f9adc4bdeb41d1ee3bdb00b2caaa674c534ec7937ba63ba2664f3' "$aar" | sha256sum -c -
           gradle --no-daemon testReleaseUnitTest assembleRelease \
+            "-PenterprisePushAar=$aar" \
             -PappVersionCode="$((10000 + GITHUB_RUN_NUMBER))" \
             -PappVersionName="1.0.$GITHUB_RUN_NUMBER"
           mkdir -p "$RUNNER_TEMP/apk"
@@ -88,7 +91,7 @@ jobs:
           else
             gh release create "$tag" "$apk" "$apk.sha256" --target "$GITHUB_SHA" \
               --title "华庭建设 Android 1.0.$GITHUB_RUN_NUMBER" \
-              --notes '下载安装已签名的 APK。应用打开线上平台，常规网页更新不需要重新安装。' --latest
+              --notes '已签名 APK，要求 Android 8.0 或更高。长按应用图标进入企业通知；常规网页更新不需要重新安装。' --latest
           fi
           printf '[下载华庭建设 APK](%s/%s/releases/download/%s/huating-safeinspect.apk)\n' \
             "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$tag" >> "$GITHUB_STEP_SUMMARY"

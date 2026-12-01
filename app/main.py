@@ -11,6 +11,7 @@ from sqlalchemy import inspect, or_, text
 from app.api.ai_risk import router as ai_router
 from app.api.areas import router as areas_router
 from app.api.auth import router as auth_router
+from app.api.enterprise_push import router as enterprise_push_router
 from app.api.files import router as files_router
 from app.api.fines import router as fines_router
 from app.api.permits import router as permits_router
@@ -302,6 +303,7 @@ app.include_router(ai_router)
 app.include_router(quality_router)
 app.include_router(files_router)
 app.include_router(fines_router)
+app.include_router(enterprise_push_router)
 
 UPLOAD_DIR = settings.UPLOAD_DIR
 if not os.path.exists(UPLOAD_DIR):
