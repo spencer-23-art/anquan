@@ -5,11 +5,13 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db, require_admin
 from app.config import settings
+from app.models.ai_analysis_history import AIAnalysisHistory
 from app.models.area import Area
 from app.models.fine_ticket import FineTicket
+from app.models.safety_log_export import SafetyLogExport
 from app.models.task import Task, TaskStatus
 from app.models.user import User, UserRole, UserStatus
-from app.models.work_permit import WorkPermit
+from app.models.work_permit import WorkPermit, WorkPermitRenewal
 from app.schemas.user import UserOut, UserPermissionUpdate
 from app.services.area_scope import ensure_area_access, is_super_admin
 
@@ -126,6 +128,26 @@ def update_user_permissions(
     return user
 
 
+@router.put("/{user_id}/suspend", response_model=UserOut)
+def suspend_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    require_super_admin(current_user)
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(404, "账号不存在")
+    if user.id == current_user.id:
+        raise HTTPException(400, "不能停用自己的账号")
+    if user.status not in (UserStatus.APPROVED, UserStatus.SUSPENDED):
+        raise HTTPException(409, "只有已启用的账号可以停用")
+    user.status = UserStatus.SUSPENDED
+    db.commit()
+    db.refresh(user)
+    return user
+
+
 @router.delete("/{user_id}")
 def delete_user(
     user_id: int,
@@ -137,9 +159,9 @@ def delete_user(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     if user.id == current_user.id:
-        raise HTTPException(status_code=400, detail="You cannot delete your own account")
+        raise HTTPException(status_code=400, detail="不能删除自己的账号")
     if user.status == UserStatus.APPROVED:
-        raise HTTPException(status_code=409, detail="Approved accounts must be suspended instead of deleted")
+        raise HTTPException(status_code=409, detail="已启用的账号不能直接删除，请先停用")
 
     has_business_history = any(
         [
@@ -147,13 +169,18 @@ def delete_user(
             .filter((Task.assignee_id == user.id) | (Task.creator_id == user.id))
             .first(),
             db.query(WorkPermit.id).filter(WorkPermit.applicant_id == user.id).first(),
+            db.query(WorkPermitRenewal.id).filter(WorkPermitRenewal.operator_id == user.id).first(),
             db.query(FineTicket.id).filter(FineTicket.creator_id == user.id).first(),
+            db.query(AIAnalysisHistory.id).filter(AIAnalysisHistory.creator_id == user.id).first(),
+            db.query(SafetyLogExport.id).filter(
+                (SafetyLogExport.subject_user_id == user.id) | (SafetyLogExport.exported_by_id == user.id)
+            ).first(),
         ]
     )
     if has_business_history:
         raise HTTPException(
             status_code=409,
-            detail="Accounts with business records must be suspended to preserve audit history",
+            detail="该账号有历史业务记录，不能删除，可以停用",
         )
     db.delete(user)
     db.commit()

@@ -327,6 +327,9 @@ def _frontend_response(requested_path: str = ""):
 
     static_root = STATIC_DIR.resolve()
     clean_path = requested_path.strip("/")
+    manifest = clean_path == "manifest.webmanifest"
+    pwa_asset = manifest or clean_path == "sw.js" or clean_path.startswith("pwa/")
+    revalidate = {"Cache-Control": "no-cache"}
 
     if clean_path:
         candidate = (STATIC_DIR / clean_path).resolve()
@@ -336,11 +339,18 @@ def _frontend_response(requested_path: str = ""):
             return JSONResponse(status_code=404, content={"detail": "Not Found"})
 
         if candidate.is_file():
+            if manifest:
+                return FileResponse(candidate, media_type="application/manifest+json", headers=revalidate)
+            if pwa_asset or clean_path in {"index.html", "_app.config.js"}:
+                return FileResponse(candidate, headers=revalidate)
             return FileResponse(candidate)
+
+    if pwa_asset:
+        return JSONResponse(status_code=404, content={"detail": "Not Found"}, headers=revalidate)
 
     index_file = STATIC_DIR / "index.html"
     if index_file.exists():
-        return FileResponse(index_file)
+        return FileResponse(index_file, headers=revalidate)
 
     return JSONResponse(status_code=404, content={"detail": "Frontend not built"})
 

@@ -67,7 +67,15 @@ public final class EnterprisePushActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return !request.isForMainFrame() || !accepts(request.getUrl().toString());
+                String url = request.getUrl().toString();
+                if (request.isForMainFrame() && request.hasGesture()) {
+                    long task = PortalPolicy.taskId(url, "/anquan/dashboard");
+                    if (task != 0) {
+                        openTask(task);
+                        return true;
+                    }
+                }
+                return !request.isForMainFrame() || !accepts(url);
             }
         });
         root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -90,7 +98,19 @@ public final class EnterprisePushActivity extends Activity {
 
     private void openNotification(Intent intent) {
         String destination = EnterprisePush.INSTANCE.handleNotification(this, intent);
+        long task = PortalPolicy.taskId(destination, PATH);
+        if (task != 0) {
+            openTask(task);
+            return;
+        }
         web.loadUrl(accepts(destination) ? destination : HOME);
+    }
+
+    private void openTask(long task) {
+        startActivity(new Intent(this, MainActivity.class)
+            .putExtra(PortalPolicy.TASK_EXTRA, task)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        finish();
     }
 
     private void configure() {

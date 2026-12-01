@@ -12,9 +12,26 @@ const appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
 const standalone = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
 const installRequired = appleMobile && !standalone;
 const selected = new URL(location.href).searchParams.get("message");
+const selectedTask = new URL(location.href).searchParams.get("task");
 let webClient;
 let refreshing = false;
 let operation = false;
+
+function taskLink(click) {
+  try {
+    if (typeof click !== "string" || !click.startsWith("/enterprise-push/")) return;
+    const url = new URL(click, location.origin);
+    const ids = url.searchParams.getAll("task");
+    if (url.origin !== location.origin || url.pathname !== "/enterprise-push/" ||
+        ids.length !== 1 || !/^[1-9][0-9]{0,15}$/.test(ids[0]) || !Number.isSafeInteger(Number(ids[0]))) return;
+    const link = document.createElement("a");
+    link.href = "/anquan/dashboard?task=" + ids[0];
+    link.textContent = "打开任务";
+    return { id: ids[0], link };
+  } catch {
+    return;
+  }
+}
 
 function render(inbox) {
   if (!inbox || !Array.isArray(inbox.messages)) return;
@@ -28,7 +45,9 @@ function render(inbox) {
     title.textContent = message.title || "企业通知";
     body.textContent = message.message;
     item.append(title, body);
-    if (message.id === selected) item.dataset.selected = "";
+    const task = taskLink(message.click);
+    if (message.id === selected || (task && task.id === selectedTask)) item.dataset.selected = "";
+    if (task) item.append(task.link);
     if (message.unread) {
       item.dataset.unread = "";
       const button = document.createElement("button");

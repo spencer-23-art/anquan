@@ -87,7 +87,21 @@ public final class MainActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::navigateBack);
         }
-        web.loadUrl(PortalPolicy.HOME);
+        if (!openRequestedTask(getIntent())) web.loadUrl(PortalPolicy.HOME);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        openRequestedTask(intent);
+    }
+
+    private boolean openRequestedTask(Intent intent) {
+        long taskId = intent == null ? 0 : intent.getLongExtra(PortalPolicy.TASK_EXTRA, 0);
+        if (taskId < 1 || taskId > 9007199254740991L) return false;
+        web.loadUrl(PortalPolicy.TASK_URL + taskId);
+        return true;
     }
 
     @Override

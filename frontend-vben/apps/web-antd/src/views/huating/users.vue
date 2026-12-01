@@ -45,7 +45,23 @@ async function save() {
 }
 function remove(person: Person) {
   Modal.confirm({ title: '删除账号 ' + person.username + '？', okType: 'danger',
+    autoFocusButton: 'cancel', cancelText: '取消', okText: '删除',
     onOk: async () => { await requestClient.delete('/users/' + person.id); await load(); } });
+}
+function suspend(person: Person) {
+  Modal.confirm({
+    title: '停用账号 ' + person.username + '？',
+    content: '停用后不能登录或接收新任务，已有任务和历史记录会保留。',
+    autoFocusButton: 'cancel',
+    cancelText: '取消',
+    okText: '停用',
+    okType: 'danger',
+    onOk: async () => {
+      await requestClient.put('/users/' + person.id + '/suspend');
+      message.success('账号已停用');
+      await load();
+    },
+  });
 }
 </script>
 
@@ -65,7 +81,8 @@ function remove(person: Person) {
           <Tag v-if="column.key === 'status'" :color="record.status === 'approved' ? 'green' : 'orange'">{{ states[record.status] }}</Tag>
           <Space v-if="column.key === 'action' && String(record.id) !== users.userInfo?.userId">
             <Button size="small" type="link" @click="edit(record as Person)">授权</Button>
-            <Button size="small" danger type="link" @click="remove(record as Person)">删除</Button>
+            <Button v-if="record.status === 'approved'" size="small" danger type="link" @click="suspend(record as Person)">停用</Button>
+            <Button v-else size="small" danger type="link" @click="remove(record as Person)">删除</Button>
           </Space>
         </template>
       </ResponsiveTable>

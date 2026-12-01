@@ -27,6 +27,7 @@ from app.services import ai_config_service
 from app.services import risk_inquiry
 from app.services.area_scope import ensure_active_area, ensure_area_access, managed_area_ids
 from app.services.task_context import build_task_description, clean_task_context_text, resolve_project_name
+from app.services.task_push import queue_task_push
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 AI_HISTORY_RETENTION_DAYS = 30
@@ -807,6 +808,7 @@ def create_task_from_ai(
                 )
             )
 
+        queue_task_push(db, task)
         db.commit()
         return {
             "message": "Task created",

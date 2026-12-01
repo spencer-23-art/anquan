@@ -14,6 +14,8 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '工作概览', icon: 'lucide:chart-column', authority: managers, affixTab: true } },
       { name: 'Tasks', path: '/dashboard', component: () => import('#/views/huating/tasks.vue'),
         meta: { title: '任务执行', icon: 'lucide:list-checks', authority: staff, fullPathKey: false } },
+      { name: 'TaskNotifications', path: '/task-notifications', component: () => import('#/views/huating/task-notifications.vue'),
+        meta: { title: '任务通知', icon: 'lucide:bell', authority: ['inspector', 'constructor'] } },
     ],
   },
   {

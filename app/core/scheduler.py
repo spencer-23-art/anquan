@@ -4,6 +4,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 from app.database import SessionLocal
 from app.models.work_permit import WARNING_THRESHOLD_PERCENT, PermitStatus, WorkPermit
+from app.services.task_push import deliver_task_pushes
 
 scheduler = BackgroundScheduler()
 
@@ -48,6 +49,7 @@ def start_scheduler():
         id="permit_scanner",
         replace_existing=True,
     )
+    scheduler.add_job(deliver_task_pushes, "interval", seconds=15, id="task_push", replace_existing=True)
     scheduler.start()
 
 

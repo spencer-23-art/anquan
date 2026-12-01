@@ -16,6 +16,7 @@ from app.schemas.task import TaskCreate, TaskFromAI, TaskOut
 from app.services.area_scope import ensure_active_area, ensure_area_access, managed_area_ids
 from app.services.task_assignment import assignable_people, require_assignable, require_task_operator
 from app.services.task_context import clean_task_context_text, resolve_project_name
+from app.services.task_push import queue_task_push
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
@@ -127,6 +128,7 @@ def create_task(
             )
         )
 
+    queue_task_push(db, task)
     db.commit()
     return task_query(db).filter(Task.id == task.id).first()
 
@@ -168,6 +170,7 @@ def create_task_from_ai(
             )
         )
 
+    queue_task_push(db, task)
     db.commit()
     return task_query(db).filter(Task.id == task.id).first()
 
