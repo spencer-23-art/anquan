@@ -1,10 +1,10 @@
 import json
-from datetime import datetime, timedelta
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db, require_admin
+from app.api.deps import get_current_user, get_db, require_task_dispatcher
 from app.models.ai_analysis_history import AIAnalysisHistory
 from app.models.task import ChecklistItem, Severity, Task, TaskKind
 from app.models.user import User
@@ -16,26 +16,12 @@ from app.schemas.system_config import (
     AICreateTaskRequest,
 )
 from app.services import quality_inquiry
+from app.services.analysis_history import search_analysis_history
 from app.services.area_scope import ensure_active_area, ensure_area_access, managed_area_ids
-from app.services.task_context import build_task_description, clean_task_context_text, resolve_project_name
-from app.services.task_push import queue_task_push
+from app.services.task_context import build_task_description, clean_task_context_text, manual_dispatch_snapshot, resolve_project_name
 
 router = APIRouter(prefix="/api/quality", tags=["quality"])
-AI_HISTORY_RETENTION_DAYS = 30
 QUALITY_MODULE = "quality"
-
-
-def local_now() -> datetime:
-    return datetime.now()
-
-
-def _cleanup_history(db: Session) -> None:
-    cutoff = local_now() - timedelta(days=AI_HISTORY_RETENTION_DAYS)
-    db.query(AIAnalysisHistory).filter(
-        AIAnalysisHistory.module == QUALITY_MODULE,
-        AIAnalysisHistory.created_at < cutoff,
-    ).delete(synchronize_session=False)
-
 
 def _history_payload_for_response(history: AIAnalysisHistory) -> dict:
     try:
@@ -64,6 +50,7 @@ def _history_out(history: AIAnalysisHistory, include_payload: bool = True) -> AI
         creator_name=history.creator.real_name if history.creator else None,
         item_count=len(payload.get("items", [])),
         permit_count=0,
+        has_manual_items=payload.get("source") == "manual_dispatch",
         created_at=history.created_at,
         payload=payload if include_payload else {},
     )
@@ -78,7 +65,6 @@ def _save_quality_history(
     payload: dict,
 ) -> None:
     title = str(payload.get("summary") or "AI 生成质量控制任务").strip()[:200]
-    _cleanup_history(db)
     db.add(
         AIAnalysisHistory(
             title=title,
@@ -96,27 +82,14 @@ def list_quality_analysis_history(
     area_id: int | None = None,
     limit: int = 200,
     include_payload: bool = True,
+    q: str = "",
+    offset: int = 0,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    cutoff = local_now() - timedelta(days=AI_HISTORY_RETENTION_DAYS)
-    query = db.query(AIAnalysisHistory).options(
-        joinedload(AIAnalysisHistory.area), joinedload(AIAnalysisHistory.creator)
-    ).filter(
-        AIAnalysisHistory.module == QUALITY_MODULE,
-        AIAnalysisHistory.created_at >= cutoff,
-    )
-    allowed_ids = managed_area_ids(db, current_user)
-    if area_id:
-        ensure_area_access(db, current_user, area_id)
-        query = query.filter(AIAnalysisHistory.area_id == area_id)
-    elif allowed_ids is not None:
-        query = query.filter(AIAnalysisHistory.area_id.in_(allowed_ids))
-
-    histories = (
-        query.order_by(AIAnalysisHistory.created_at.desc())
-        .limit(max(1, min(limit, 200)))
-        .all()
+    histories = search_analysis_history(
+        db, current_user, module=QUALITY_MODULE, area_id=area_id, keyword=q,
+        offset=offset, limit=limit,
     )
     return [_history_out(history, include_payload) for history in histories]
 
@@ -127,11 +100,9 @@ def get_quality_analysis_history(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    cutoff = local_now() - timedelta(days=AI_HISTORY_RETENTION_DAYS)
     query = db.query(AIAnalysisHistory).filter(
         AIAnalysisHistory.id == history_id,
         AIAnalysisHistory.module == QUALITY_MODULE,
-        AIAnalysisHistory.created_at >= cutoff,
     )
     allowed_ids = managed_area_ids(db, current_user)
     if allowed_ids is not None:
@@ -169,18 +140,24 @@ def delete_quality_analysis_history(
 def quality_chat(
     data: AIChatMessage,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_task_dispatcher),
 ):
+    if data.area_id is not None:
+        ensure_active_area(db, data.area_id)
+        ensure_area_access(db, current_user, data.area_id)
     try:
         session_id, response_type, content = quality_inquiry.chat(
             session_id=data.session_id,
             user_message=data.message,
             db=db,
             provider_id=data.provider_id,
+            user_id=current_user.id,
+            area_id=data.area_id,
         )
         if response_type == "checklist" and data.area_id:
-            ensure_area_access(db, current_user, data.area_id)
             parsed = json.loads(content)
+            parsed["work_point"] = clean_task_context_text(data.work_point)
+            parsed["process_name"] = clean_task_context_text(data.process_name)
             parsed["permits"] = []
             _save_quality_history(
                 db,
@@ -199,20 +176,23 @@ def quality_chat(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Quality AI service error: {exc}") from exc
+        raise HTTPException(status_code=500, detail="质量分析失败，请稍后重试") from exc
 
 
 @router.post("/create-task")
 def create_task_from_quality_ai(
     data: AICreateTaskRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
+    current_user: User = Depends(require_task_dispatcher),
 ):
+    ensure_active_area(db, data.area_id)
+    ensure_area_access(db, current_user, data.area_id)
+    require_assignable(db, data.assignee_id, data.area_id, TaskKind.QUALITY)
     title = data.title
     items = data.items or []
 
     if not title or not items:
-        checklist = quality_inquiry.get_last_checklist(data.session_id)
+        checklist = quality_inquiry.get_last_checklist(data.session_id, user_id=current_user.id, area_id=data.area_id)
         if not checklist:
             raise HTTPException(status_code=400, detail="No quality checklist found for this session")
         title = title or checklist.get("summary") or "AI generated quality task"
@@ -222,24 +202,23 @@ def create_task_from_quality_ai(
         raise HTTPException(status_code=400, detail="Quality checklist items are required")
 
     try:
-        ensure_active_area(db, data.area_id)
-        ensure_area_access(db, current_user, data.area_id)
-        require_assignable(db, data.assignee_id, data.area_id, TaskKind.QUALITY)
         project_name = resolve_project_name(db, data.area_id, data.project_name)
         work_point = clean_task_context_text(data.work_point)
         process_name = clean_task_context_text(data.process_name)
+        snapshot = manual_dispatch_snapshot(title, items, [], work_point=work_point, process_name=process_name)
+        session_id = data.session_id or (f"manual-{uuid4().hex}" if snapshot else data.session_id)
 
         task = Task(
             kind=TaskKind.QUALITY.value,
             title=title,
-            description=build_task_description("Generated from quality AI session", data.session_id, work_point, process_name),
+            description=build_task_description("质量检查任务" if snapshot else "Generated from quality AI session", session_id, work_point, process_name),
             area_id=data.area_id,
             project_name=project_name,
             work_point=work_point,
             process_name=process_name,
             assignee_id=data.assignee_id,
             creator_id=current_user.id,
-            ai_session_id=data.session_id,
+            ai_session_id=session_id,
             required_permits=json.dumps([], ensure_ascii=False),
         )
         db.add(task)
@@ -260,7 +239,8 @@ def create_task_from_quality_ai(
                 )
             )
 
-        queue_task_push(db, task)
+        if snapshot:
+            _save_quality_history(db, session_id=session_id, area_id=data.area_id, creator_id=current_user.id, payload=snapshot)
         db.commit()
         return {
             "message": "Quality task created",

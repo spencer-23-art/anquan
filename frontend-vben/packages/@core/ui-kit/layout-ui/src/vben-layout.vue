@@ -236,9 +236,8 @@ watch(maskVisible, async (visible) => {
   document.getElementById('vben-mobile-menu-close')?.focus({ preventScroll: true });
 });
 
-const headerBlockSize = computed(() => props.isMobile
-  ? `calc(${headerWrapperHeight.value}px + env(safe-area-inset-top, 0px))`
-  : `${headerWrapperHeight.value}px`,
+const headerBlockSize = computed(
+  () => `calc(${headerWrapperHeight.value}px + var(--app-safe-top, 0px))`,
 );
 
 const mainStyle = computed(() => {
@@ -285,6 +284,10 @@ const mainStyle = computed(() => {
   };
 });
 
+const fixedWidth = computed(
+  () => `calc(${mainStyle.value.width} - var(--app-safe-left, 0px) - var(--app-safe-right, 0px))`,
+);
+
 // 计算 tabbar 的样式
 const tabbarStyle = computed((): CSSProperties => {
   let width: string;
@@ -330,6 +333,9 @@ const contentStyle = computed((): CSSProperties => {
         ? headerBlockSize.value
         : 0,
     paddingBottom: `${footerEnable && footerFixed ? footerHeight : 0}px`,
+    ...(isFullContent.value || (fixed && headerIsHidden.value)
+      ? { paddingTop: 'var(--app-safe-top, 0px)' }
+      : {}),
   };
 });
 
@@ -341,16 +347,18 @@ const headerZIndex = computed(() => {
 
 const headerWrapperStyle = computed((): CSSProperties => {
   const fixed = headerFixed.value;
+  const offset = mainStyle.value.sidebarAndExtraWidth;
+  const left = isMixedNav.value || props.isMobile || offset === 'unset' ? '0px' : offset;
   return {
     height: isFullContent.value ? '0' : headerBlockSize.value,
-    left: isMixedNav.value || props.isMobile ? 0 : mainStyle.value.sidebarAndExtraWidth,
-    paddingTop: props.isMobile ? 'env(safe-area-inset-top, 0px)' : undefined,
+    left: fixed ? `calc(${left} + var(--app-safe-left, 0px))` : undefined,
+    paddingTop: isFullContent.value ? undefined : 'var(--app-safe-top, 0px)',
     position: fixed ? 'fixed' : 'static',
     top:
       headerIsHidden.value || isFullContent.value
-        ? `-${headerWrapperHeight.value}px`
+        ? `calc(-1 * ${headerBlockSize.value})`
         : 0,
-    width: mainStyle.value.width,
+    width: fixed ? fixedWidth.value : mainStyle.value.width,
     'z-index': headerZIndex.value,
   };
 });
@@ -374,7 +382,7 @@ const footerWidth = computed(() => {
     return '100%';
   }
 
-  return mainStyle.value.width;
+  return fixedWidth.value;
 });
 
 const maskStyle = computed((): CSSProperties => {
@@ -497,21 +505,16 @@ function handleClickMask() {
   void nextTick(() => document.getElementById('vben-mobile-menu-toggle')?.focus({ preventScroll: true }));
 }
 
-let drawerSwipe: { id: number; x: number; y: number; direction: number; closing: boolean } | undefined;
+let drawerSwipe: { id: number; x: number; y: number } | undefined;
 
 function startDrawerSwipe(event: TouchEvent) {
   drawerSwipe = undefined;
-  if (!props.isMobile || event.touches.length !== 1) return;
+  if (!maskVisible.value || event.touches.length !== 1) return;
   const target = event.target;
-  if (!(target instanceof Element) || target.closest('input,textarea,select,[contenteditable],[role="dialog"]')) return;
+  if (!(target instanceof Element) || !target.closest('#vben-mobile-navigation')) return;
   const touch = event.touches[0];
   if (!touch) return;
-  const fromHeader = Boolean(target.closest('[data-drawer-swipe-header]'));
-  const fromLeft = touch.clientX >= 16 && touch.clientX <= 44;
-  const fromRight = innerWidth - touch.clientX >= 16 && innerWidth - touch.clientX <= 44;
-  const closing = maskVisible.value;
-  if (!closing && !fromHeader && !fromLeft && !fromRight) return;
-  drawerSwipe = { id: touch.identifier, x: touch.clientX, y: touch.clientY, direction: closing || !fromLeft ? -1 : 1, closing };
+  drawerSwipe = { id: touch.identifier, x: touch.clientX, y: touch.clientY };
 }
 
 function cancelDrawerSwipe() {
@@ -521,14 +524,13 @@ function cancelDrawerSwipe() {
 function endDrawerSwipe(event: TouchEvent) {
   const swipe = drawerSwipe;
   cancelDrawerSwipe();
-  if (!swipe || event.touches.length || swipe.closing !== maskVisible.value) return;
+  if (!swipe || event.touches.length || !maskVisible.value) return;
   const touch = Array.from(event.changedTouches).find(({ identifier }) => identifier === swipe.id);
   if (!touch) return;
-  const horizontal = (touch.clientX - swipe.x) * swipe.direction;
+  const horizontal = swipe.x - touch.clientX;
   const vertical = Math.abs(touch.clientY - swipe.y);
   if (horizontal < 60 || horizontal < 1.6 * vertical) return;
-  if (swipe.closing) handleClickMask();
-  else sidebarCollapse.value = false;
+  handleClickMask();
 }
 
 function handleHeaderToggle() {
@@ -543,7 +545,7 @@ const idMainContent = ELEMENT_ID_MAIN_CONTENT;
 </script>
 
 <template>
-  <div :class="{ 'vben-phone': isMobile }" class="relative flex min-h-full w-full"
+  <div :class="{ 'vben-phone': isMobile }" class="vben-app-shell relative flex min-h-full w-full"
     @touchstart.passive="startDrawerSwipe" @touchend.passive="endDrawerSwipe" @touchcancel.passive="cancelDrawerSwipe">
     <LayoutSidebar
       v-if="sidebarEnableState"
@@ -598,7 +600,6 @@ const idMainContent = ELEMENT_ID_MAIN_CONTENT;
       class="flex flex-1 flex-col overflow-hidden transition-all duration-300 ease-in"
     >
       <div
-        :data-drawer-swipe-header="isMobile ? '' : undefined"
         :class="[
           {
             'shadow-[0_16px_24px_hsl(var(--background))]': scrollY > 20,

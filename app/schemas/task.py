@@ -34,8 +34,8 @@ class ChecklistItemOut(BaseModel):
         from_attributes = True
 
 
-class ChecklistItemCheck(BaseModel):
-    note: Optional[str] = None
+class ChecklistItemNote(BaseModel):
+    note: str = Field(max_length=1000)
 
 
 class TaskCreate(BaseModel):

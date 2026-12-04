@@ -1,19 +1,18 @@
 import os
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
-from app.api.deps import get_current_user, get_db, require_admin
+from app.api.deps import TASK_DISPATCHER_ROLES, get_current_user, get_db, require_task_dispatcher
 from app.config import settings
 from app.core.uploads import read_image_upload
 from app.models.area import Area
 from app.models.task import Task
 from app.models.user import User, UserRole
 from app.models.work_permit import (
-    PERMIT_DURATION_HOURS,
     WARNING_THRESHOLD_PERCENT,
     PermitStatus,
     PermitType,
@@ -22,6 +21,7 @@ from app.models.work_permit import (
 )
 from app.schemas.work_permit import WorkPermitOut, WorkPermitRenewalOut, WorkPermitWarning
 from app.services.area_scope import ensure_active_area, ensure_area_access, is_area_scoped_user, managed_area_ids
+from app.services.permit_clock import calculate_end_time, get_permit_start_time, permit_now, refresh_permit_status
 
 
 def require_permit_role(current_user: User = Depends(get_current_user)) -> None:
@@ -30,19 +30,6 @@ def require_permit_role(current_user: User = Depends(get_current_user)) -> None:
 
 
 router = APIRouter(prefix="/api/permits", tags=["permits"], dependencies=[Depends(require_permit_role)])
-
-
-def local_now() -> datetime:
-    return datetime.now()
-
-
-def get_permit_start_time(permit_type: PermitType, now: Optional[datetime] = None) -> datetime:
-    current = now or local_now()
-    workday_start = current.replace(hour=8, minute=0, second=0, microsecond=0)
-    planned_end = calculate_end_time(permit_type, workday_start)
-    if current >= planned_end:
-        return current.replace(microsecond=0)
-    return workday_start
 
 
 async def save_permit_photo(photo: UploadFile, current_user: User) -> str:
@@ -55,30 +42,6 @@ async def save_permit_photo(photo: UploadFile, current_user: User) -> str:
     with open(filepath, "wb") as file_obj:
         file_obj.write(content)
     return f"/uploads/permits/{filename}"
-
-
-def calculate_end_time(permit_type: PermitType, start_time: datetime) -> datetime:
-    return start_time + timedelta(hours=PERMIT_DURATION_HOURS.get(permit_type, 168))
-
-
-def refresh_permit_status(permit: WorkPermit, now: Optional[datetime] = None) -> bool:
-    if not permit.start_time or not permit.end_time:
-        return False
-
-    now = now or local_now()
-    total_seconds = (permit.end_time - permit.start_time).total_seconds()
-    remaining_seconds = (permit.end_time - now).total_seconds()
-
-    if remaining_seconds <= 0:
-        new_status = PermitStatus.EXPIRED
-    else:
-        remaining_percent = remaining_seconds / total_seconds * 100 if total_seconds > 0 else 0
-        new_status = PermitStatus.WARNING if remaining_percent <= WARNING_THRESHOLD_PERCENT else PermitStatus.ACTIVE
-
-    if permit.status != new_status:
-        permit.status = new_status
-        return True
-    return False
 
 
 def scoped_permit_query(db: Session, current_user: User):
@@ -95,6 +58,8 @@ def scoped_permit_query(db: Session, current_user: User):
                 WorkPermit.task.has(Task.assignee_id == current_user.id),
             )
         )
+        if allowed_ids is not None:
+            query = query.filter(WorkPermit.area_id.in_(allowed_ids))
     elif allowed_ids is not None and is_area_scoped_user(current_user):
         query = query.filter(WorkPermit.area_id.in_(allowed_ids))
     return query
@@ -108,11 +73,13 @@ def get_scoped_permit(db: Session, permit_id: int, current_user: User) -> WorkPe
 
 
 def ensure_permit_write_access(db: Session, permit: WorkPermit, current_user: User) -> None:
-    if current_user.role == UserRole.ADMIN:
+    if current_user.role in TASK_DISPATCHER_ROLES:
         ensure_area_access(db, current_user, permit.area_id)
         return
     if permit.applicant_id != current_user.id:
         raise HTTPException(status_code=403, detail="No permission to update this permit")
+    if current_user.role == UserRole.INSPECTOR:
+        ensure_area_access(db, current_user, permit.area_id)
 
 
 def attach_renewal_count(permit: WorkPermit) -> WorkPermit:
@@ -129,7 +96,7 @@ async def create_permit(
     previous_permit_id: Optional[int] = Form(default=None),
     photo: UploadFile = File(...),
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
+    current_user: User = Depends(require_task_dispatcher),
 ):
     ensure_active_area(db, area_id)
     ensure_area_access(db, current_user, area_id)
@@ -171,7 +138,7 @@ def list_permits(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    now = local_now()
+    now = permit_now()
     query = scoped_permit_query(db, current_user)
     if status_filter:
         query = query.filter(WorkPermit.status == status_filter)
@@ -193,9 +160,9 @@ def list_permits(
 @router.get("/warnings", response_model=List[WorkPermitWarning])
 def get_warnings(
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
+    current_user: User = Depends(require_task_dispatcher),
 ):
-    now = local_now()
+    now = permit_now()
     permits = scoped_permit_query(db, current_user).filter(
         WorkPermit.status.in_([PermitStatus.WARNING, PermitStatus.ACTIVE])
     ).all()
@@ -349,7 +316,7 @@ async def renew_permit(
 def list_permit_renewals(
     permit_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
+    current_user: User = Depends(require_task_dispatcher),
 ):
     permit = get_scoped_permit(db, permit_id, current_user)
     return (
@@ -364,7 +331,7 @@ def list_permit_renewals(
 def delete_permit(
     permit_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
+    current_user: User = Depends(require_task_dispatcher),
 ):
     permit = get_scoped_permit(db, permit_id, current_user)
     db.delete(permit)

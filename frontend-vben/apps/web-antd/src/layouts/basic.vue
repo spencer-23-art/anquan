@@ -1,23 +1,34 @@
 <script lang="ts" setup>
 import type { NotificationItem } from '@vben/layouts';
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { BasicLayout, Notification, UserDropdown } from '@vben/layouts';
+import { updatePreferences } from '@vben/preferences';
 import { useUserStore } from '@vben/stores';
+import { isDispatcherRole, isSuperAdminRole, roleLabels } from '#/api/fieldwork';
 import { requestClient } from '#/api/request';
 import { useAuthStore } from '#/store';
 
 const auth = useAuthStore();
 const users = useUserStore();
 const router = useRouter();
-const roleNames: Record<string, string> = { admin: '管理员', inspector: '安全员', constructor: '施工员', external: '其他单位' };
 const role = computed(() => users.userRoles[0] || '');
+const isDispatcher = computed(() => isDispatcherRole(users.userRoles));
+const isSuperAdmin = computed(() => isSuperAdminRole(users.userRoles));
 const warnings = ref<NotificationItem[]>([]);
-const menus = computed(() => role.value === 'admin' ? [{
+const menus = computed(() => isSuperAdmin.value ? [{
   icon: 'lucide:settings', text: '系统设置', handler: () => router.push('/settings'),
 }] : []);
+
+watch(
+  isSuperAdmin,
+  (allowed) => {
+    updatePreferences({ app: { enablePreferences: allowed } });
+  },
+  { immediate: true },
+);
 onMounted(async () => {
-  if (role.value !== 'admin') return;
+  if (!isDispatcher.value) return;
   try {
     const data = await requestClient.get<Array<{permit_id: number; area_name: string; responsible_person: string; end_time: string; status: string}>>('/permits/warnings');
     warnings.value = data.map((permit) => ({
@@ -34,11 +45,11 @@ onMounted(async () => {
   <BasicLayout @clear-preferences-and-logout="auth.logout">
     <template #user-dropdown>
       <UserDropdown :avatar="users.userInfo?.avatar" :menus="menus"
-        :text="users.userInfo?.realName" :description="roleNames[role]"
+        :text="users.userInfo?.realName" :description="roleLabels[role] || role"
         @logout="auth.logout" @clear-preferences-and-logout="auth.logout" />
     </template>
     <template #notification>
-      <Notification v-if="role === 'admin'" :dot="warnings.some((item) => !item.isRead)" :notifications="warnings"
+      <Notification v-if="isDispatcher" :dot="warnings.some((item) => !item.isRead)" :notifications="warnings"
         @clear="warnings = []" @make-all="warnings.forEach((item) => item.isRead = true)"
         @read="(item) => item.isRead = true" @remove="(item) => warnings = warnings.filter((entry) => entry.id !== item.id)"
         @on-click="(item) => router.push(item.link || '/permits')" @view-all="router.push('/permits')" />

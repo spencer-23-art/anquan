@@ -4,7 +4,7 @@ import { Page } from '@vben/common-ui';
 import { useUserStore } from '@vben/stores';
 import { Alert, Button, Card, Statistic, Tag } from 'ant-design-vue';
 import { Bell, ClipboardCheck, ClipboardList, HardHat, RotateCw, ShieldCheck, Users } from '@vben/icons';
-import { dateTime, getTaskList, taskStatus, today } from '#/api/fieldwork';
+import { dateTime, getTaskList, isSuperAdminRole, taskStatus, today } from '#/api/fieldwork';
 import { requestClient } from '#/api/request';
 import { useRecords } from './useRecords';
 
@@ -12,24 +12,35 @@ const users = useUserStore();
 const { rows: tasks, loading, load, failed } = useRecords(getTaskList);
 const warnings = ref<number>();
 const pendingUsers = ref<number>();
+const isSuperAdmin = computed(() => isSuperAdminRole(users.userRoles));
+const myPendingCount = computed(() =>
+  tasks.value.filter((task) => String(task.assignee_id) === users.userInfo?.userId && task.status !== 'completed').length,
+);
 const overview = computed(() => [
   { text: '待执行任务', value: failed.value || loading.value ? '—' : tasks.value.filter((task) => task.status !== 'completed').length, icon: ClipboardList, color: 'text-blue-500', path: '/dashboard' },
   { text: '已完成任务', value: failed.value || loading.value ? '—' : tasks.value.filter((task) => task.status === 'completed').length, icon: ClipboardCheck, color: 'text-green-500', path: '/dashboard?status=completed' },
   { text: '作业票预警', value: warnings.value ?? '—', icon: Bell, color: 'text-orange-500', path: '/permits' },
-  { text: '账号待审核', value: pendingUsers.value ?? '—', icon: Users, color: 'text-violet-500', path: '/approvals' },
+  isSuperAdmin.value
+    ? { text: '账号待审核', value: pendingUsers.value ?? '—', icon: Users, color: 'text-violet-500', path: '/approvals' }
+    : { text: '指派给我待办', value: failed.value || loading.value ? '—' : myPendingCount.value, icon: Users, color: 'text-violet-500', path: '/dashboard?mine=1' },
 ]);
-const quickLinks = [
+const quickLinks = computed(() => [
   { title: '安全控制', path: '/ai-chat', icon: ShieldCheck, color: 'text-blue-500' },
   { title: '质量控制', path: '/quality-control', icon: ClipboardCheck, color: 'text-green-500' },
   { title: '作业许可', path: '/permits', icon: HardHat, color: 'text-orange-500' },
-  { title: '用户与授权', path: '/approvals', icon: Users, color: 'text-violet-500' },
-];
+  isSuperAdmin.value
+    ? { title: '用户与授权', path: '/approvals', icon: Users, color: 'text-violet-500' }
+    : { title: '工人管理', path: '/edu/dashboard', icon: Users, color: 'text-violet-500' },
+]);
 async function loadIndicators() {
-  const [permits, accounts] = await Promise.allSettled([
-    requestClient.get<unknown[]>('/permits/warnings'), requestClient.get<unknown[]>('/users/pending'),
-  ]);
-  warnings.value = permits.status === 'fulfilled' ? permits.value.length : undefined;
-  pendingUsers.value = accounts.status === 'fulfilled' ? accounts.value.length : undefined;
+  const permits = await requestClient.get<unknown[]>('/permits/warnings').catch(() => undefined);
+  warnings.value = permits?.length;
+  if (isSuperAdmin.value) {
+    const accounts = await requestClient.get<unknown[]>('/users/pending').catch(() => undefined);
+    pendingUsers.value = accounts?.length;
+  } else {
+    pendingUsers.value = undefined;
+  }
 }
 onMounted(loadIndicators);
 </script>

@@ -12,21 +12,20 @@ from docx.shared import Cm, Pt
 from docx.table import Table
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session, joinedload
 
-from app.api.deps import get_db
-from app.api.files import get_file_user
+from app.api.deps import TASK_DISPATCHER_ROLES, get_current_user, get_db
 from app.config import settings
 from app.models.task import Task
 from app.models.safety_log_export import SafetyLogExport
 from app.models.user import User, UserRole
 from app.models.work_permit import WorkPermit
+from app.services.area_scope import is_super_admin, managed_area_ids
 
 router = APIRouter(prefix="/api/safety-logs", tags=["safety-logs"])
 
-_PREFERRED_TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "templates" / "施工安全日志模板.docx"
-_LEGACY_TEMPLATE_PATH = Path(__file__).resolve().parents[2] / "mobile" / "施工安全日志模板.docx"
-TEMPLATE_PATH = _PREFERRED_TEMPLATE_PATH if _PREFERRED_TEMPLATE_PATH.exists() else _LEGACY_TEMPLATE_PATH
+TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "templates" / "施工安全日志模板.docx"
 WEEKDAY_LABELS = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
 PERMIT_LABELS = {
     "hot_work_level1": "一级动火作业票",
@@ -538,30 +537,37 @@ def user_display_name(user: User | None) -> str:
 
 
 def can_generate_for(current_user: User, target_user: User) -> bool:
-    return current_user.id == target_user.id or current_user.role == UserRole.ADMIN
+    return current_user.id == target_user.id or current_user.role in TASK_DISPATCHER_ROLES
 
 
 def resolve_log_subject(db: Session, current_user: User, target_user_id: int | None) -> User:
     if target_user_id is None or target_user_id == current_user.id:
         return current_user
-    if current_user.role != UserRole.ADMIN:
-        raise HTTPException(status_code=403, detail="Only admins can generate logs for other users")
+    if current_user.role not in TASK_DISPATCHER_ROLES:
+        raise HTTPException(status_code=403, detail="Only managers can generate logs for other users")
     target_user = db.query(User).filter(User.id == target_user_id).first()
     if not target_user:
         raise HTTPException(status_code=404, detail="Safety inspector not found")
+    allowed_ids = managed_area_ids(db, current_user)
+    if allowed_ids is not None and (
+        target_user.managed_area_id is None or target_user.managed_area_id not in allowed_ids
+    ):
+        raise HTTPException(status_code=403, detail="No access to generate logs for this user")
     return target_user
 
 
 def collect_log_data(db: Session, current_user: User, log_date: date):
     start, end = day_bounds(log_date)
-    candidate_tasks = (
+    allowed_ids = managed_area_ids(db, current_user)
+    task_q = (
         db.query(Task)
         .options(joinedload(Task.area), joinedload(Task.assignee), joinedload(Task.checklist_items))
         .filter(Task.assignee_id == current_user.id)
         .filter(Task.created_at <= end)
-        .order_by(Task.created_at.desc())
-        .all()
     )
+    if allowed_ids is not None:
+        task_q = task_q.filter(Task.area_id.in_(allowed_ids))
+    candidate_tasks = task_q.order_by(Task.created_at.desc()).all()
 
     items = []
     included_tasks: dict[int, Task] = {}
@@ -574,14 +580,15 @@ def collect_log_data(db: Session, current_user: User, log_date: date):
                 items.append((task, item))
                 included_tasks[task.id] = task
 
-    candidate_permits = (
+    permit_q = (
         db.query(WorkPermit)
         .options(joinedload(WorkPermit.area), joinedload(WorkPermit.applicant), joinedload(WorkPermit.task))
         .filter(WorkPermit.applicant_id == current_user.id)
         .filter(WorkPermit.photo_url.isnot(None))
-        .order_by(WorkPermit.created_at.desc())
-        .all()
     )
+    if allowed_ids is not None:
+        permit_q = permit_q.filter(WorkPermit.area_id.in_(allowed_ids))
+    candidate_permits = permit_q.order_by(WorkPermit.created_at.desc()).all()
     permits = [
         permit
         for permit in candidate_permits
@@ -722,7 +729,7 @@ async def generate_safety_log(
     lon: float | None = Query(default=None),
     user_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_file_user),
+    current_user: User = Depends(get_current_user),
 ):
     log_date = log_date or date.today()
     cleanup_old_safety_logs()
@@ -745,6 +752,7 @@ async def generate_safety_log(
         SafetyLogExport(
             subject_user_id=subject_user.id,
             exported_by_id=current_user.id,
+            area_id=subject_user.managed_area_id,
             log_date=log_date,
             file_path=relative_file_path,
         )
@@ -762,17 +770,42 @@ def list_safety_log_history(
     limit: int = Query(default=50, ge=1, le=200),
     user_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_file_user),
+    current_user: User = Depends(get_current_user),
 ):
     query = (
         db.query(SafetyLogExport)
         .options(joinedload(SafetyLogExport.subject_user), joinedload(SafetyLogExport.exported_by))
         .order_by(SafetyLogExport.created_at.desc())
     )
-    if current_user.role != UserRole.ADMIN:
+    allowed_ids = managed_area_ids(db, current_user)
+    if is_super_admin(current_user) or current_user.role == UserRole.ADMIN:
+        if user_id:
+            query = query.filter(SafetyLogExport.subject_user_id == user_id)
+    elif current_user.role not in TASK_DISPATCHER_ROLES:
         query = query.filter(SafetyLogExport.subject_user_id == current_user.id)
-    elif user_id:
-        query = query.filter(SafetyLogExport.subject_user_id == user_id)
+        if current_user.role == UserRole.INSPECTOR:
+            query = query.filter(
+                or_(
+                    SafetyLogExport.area_id.in_(allowed_ids or []),
+                    and_(
+                        SafetyLogExport.area_id.is_(None),
+                        SafetyLogExport.subject_user.has(User.managed_area_id.in_(allowed_ids or [])),
+                    ),
+                )
+            )
+    else:
+        if allowed_ids is not None:
+            query = query.filter(
+                or_(
+                    SafetyLogExport.area_id.in_(allowed_ids),
+                    and_(
+                        SafetyLogExport.area_id.is_(None),
+                        SafetyLogExport.subject_user.has(User.managed_area_id.in_(allowed_ids)),
+                    ),
+                )
+            )
+        if user_id:
+            query = query.filter(SafetyLogExport.subject_user_id == user_id)
 
     rows = query.limit(limit).all()
     return [

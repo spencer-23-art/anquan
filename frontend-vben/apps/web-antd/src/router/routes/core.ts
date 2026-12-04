@@ -66,6 +66,33 @@ const coreRoutes: RouteRecordRaw[] = [
       },
     ],
   },
+  {
+    name: 'EduJoin',
+    path: '/edu-join/:token',
+    component: () => import('#/views/edu/public-join.vue'),
+    meta: {
+      title: '现场扫码入口',
+      hideInMenu: true,
+    },
+  },
+  {
+    name: 'EduWorkerHome',
+    path: '/edu-worker',
+    component: () => import('#/views/edu/worker-home.vue'),
+    meta: {
+      title: '三级安全教育 · 个人中心',
+      hideInMenu: true,
+    },
+  },
+  {
+    name: 'EduWorkerExam',
+    path: '/edu-worker/exam/:attemptId',
+    component: () => import('#/views/edu/worker-exam.vue'),
+    meta: {
+      title: '安全教育考核',
+      hideInMenu: true,
+    },
+  },
 ];
 
 export { coreRoutes, fallbackNotFoundRoute };

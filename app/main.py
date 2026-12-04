@@ -6,12 +6,14 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import inspect, or_, text
+from sqlalchemy import inspect, text
 
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from sqlalchemy.exc import IntegrityError
 from app.api.ai_risk import router as ai_router
 from app.api.areas import router as areas_router
 from app.api.auth import router as auth_router
-from app.api.enterprise_push import router as enterprise_push_router
 from app.api.files import router as files_router
 from app.api.fines import router as fines_router
 from app.api.permits import router as permits_router
@@ -23,6 +25,7 @@ from app.config import settings, validate_security_settings
 from app.core.scheduler import start_scheduler, stop_scheduler
 from app.core.security import hash_password
 from app.database import Base, SessionLocal, engine
+from app.edu import edu_routers, initialize_edu, start_edu_warmup
 from app.models.user import User, UserRole, UserStatus
 
 
@@ -68,6 +71,8 @@ def ensure_runtime_schema():
     if engine.dialect.name == "postgresql":
         with engine.begin() as conn:
             conn.execute(text("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'CONSTRUCTOR'"))
+            conn.execute(text("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'PROJECT_MANAGER'"))
+            conn.execute(text("ALTER TYPE userrole ADD VALUE IF NOT EXISTS 'PRODUCTION_MANAGER'"))
             conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS kind VARCHAR(16) NOT NULL DEFAULT 'legacy'"))
     if not settings.DATABASE_URL.startswith("sqlite"):
         return
@@ -191,6 +196,13 @@ def ensure_runtime_schema():
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_safety_log_exports_subject_user_id ON safety_log_exports (subject_user_id)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_safety_log_exports_exported_by_id ON safety_log_exports (exported_by_id)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_safety_log_exports_log_date ON safety_log_exports (log_date)"))
+        export_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(safety_log_exports)")).fetchall()
+        }
+        if "area_id" not in export_cols:
+            conn.execute(text("ALTER TABLE safety_log_exports ADD COLUMN area_id INTEGER"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_safety_log_exports_area_id ON safety_log_exports (area_id)"))
 
 
 def rebuild_areas_table_if_unique():
@@ -241,6 +253,8 @@ async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
     ensure_runtime_schema()
     init_admin()
+    initialize_edu()
+    start_edu_warmup()
     start_scheduler()
     print("[SafeInspect] Server started")
     yield
@@ -267,7 +281,7 @@ app.add_middleware(
     allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-CSRF-Token"],
 )
 
 
@@ -303,7 +317,23 @@ app.include_router(ai_router)
 app.include_router(quality_router)
 app.include_router(files_router)
 app.include_router(fines_router)
-app.include_router(enterprise_push_router)
+for _edu_router in edu_routers:
+    app.include_router(_edu_router)
+
+
+@app.exception_handler(IntegrityError)
+async def edu_integrity_error_handler(request: Request, exc: IntegrityError):
+    if request.url.path.startswith("/api/edu"):
+        return JSONResponse({"detail": "数据已存在或被其他操作更新，请刷新后重试"}, status_code=409)
+    raise exc
+
+
+@app.exception_handler(RequestValidationError)
+async def edu_validation_error_handler(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith("/api/edu"):
+        fields = [{"field": ".".join(str(x) for x in e["loc"][1:]), "message": e["msg"]} for e in exc.errors()]
+        return JSONResponse({"detail": "请检查填写内容", "fields": fields}, status_code=422)
+    return await request_validation_exception_handler(request, exc)
 
 UPLOAD_DIR = settings.UPLOAD_DIR
 if not os.path.exists(UPLOAD_DIR):
@@ -343,6 +373,8 @@ def _frontend_response(requested_path: str = ""):
                 return FileResponse(candidate, media_type="application/manifest+json", headers=revalidate)
             if pwa_asset or clean_path in {"index.html", "_app.config.js"}:
                 return FileResponse(candidate, headers=revalidate)
+            if clean_path.startswith(("js/", "jse/", "css/", "assets/")):
+                return FileResponse(candidate, headers={"Cache-Control": "public, max-age=31536000, immutable"})
             return FileResponse(candidate)
 
     if pwa_asset:

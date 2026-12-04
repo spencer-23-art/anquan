@@ -1,7 +1,9 @@
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.models.task import Severity
 
 
 class AIProviderConfigInput(BaseModel):
@@ -47,10 +49,12 @@ class AIRuntimeConfigOut(BaseModel):
 
 
 class AIChatMessage(BaseModel):
-    session_id: Optional[str] = None
-    message: str
+    session_id: Optional[str] = Field(default=None, max_length=64)
+    message: str = Field(min_length=1, max_length=12000)
     provider_id: Optional[str] = None
     area_id: Optional[int] = None
+    work_point: Optional[str] = None
+    process_name: Optional[str] = None
 
 
 class AIChatResponse(BaseModel):
@@ -69,8 +73,19 @@ class AICreatePermitData(BaseModel):
     existing_permit_match: Optional[dict] = Field(default=None, exclude=True)
 
 
+class ManualAnalysisItem(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    source: Literal["manual"]
+    risk_description: str = Field(min_length=1, max_length=1000)
+    severity: Severity = Severity.MEDIUM
+    inspection_points: str | None = Field(default=None, max_length=1000)
+    photo_requirements: str | None = Field(default=None, max_length=1000)
+    measure: str | None = Field(default=None, max_length=1000)
+
+
 class AICreateTaskRequest(BaseModel):
-    session_id: str
+    session_id: str = Field(max_length=64)
     area_id: int
     assignee_id: int
     title: Optional[str] = None
@@ -80,6 +95,16 @@ class AICreateTaskRequest(BaseModel):
     items: Optional[list[dict]] = []
     permits: Optional[list[AICreatePermitData]] = []
 
+    @field_validator("items")
+    @classmethod
+    def validate_manual_items(cls, items: list[dict] | None) -> list[dict] | None:
+        if items is None:
+            return None
+        return [
+            ManualAnalysisItem.model_validate(item).model_dump(mode="json", exclude_none=True)
+            if item.get("source") == "manual" else item
+            for item in items
+        ]
 
 class AIAnalysisHistoryOut(BaseModel):
     id: int
@@ -90,5 +115,6 @@ class AIAnalysisHistoryOut(BaseModel):
     creator_name: Optional[str] = None
     item_count: int = 0
     permit_count: int = 0
+    has_manual_items: bool = False
     created_at: datetime
     payload: dict

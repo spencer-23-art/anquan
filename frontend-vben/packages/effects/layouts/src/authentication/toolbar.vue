@@ -36,6 +36,10 @@ const showTheme = computed(() => props.toolbarList.includes('theme'));
       'rounded-3xl bg-accent px-3 py-1': toolbarList.length > 1,
     }"
     class="absolute top-4 right-2 z-10 flex-center"
+    :style="{
+      top: 'calc(1rem + var(--app-safe-top, 0px))',
+      right: 'calc(0.5rem + var(--app-safe-right, 0px))',
+    }"
   >
     <!-- Only show on medium and larger screens -->
     <div class="hidden md:flex">

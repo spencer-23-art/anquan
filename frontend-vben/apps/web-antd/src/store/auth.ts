@@ -13,18 +13,23 @@ const sessionKey = 'huating-vben-active-session';
 
 interface Account {
   id: number;
+  is_super_admin?: boolean;
   real_name: string;
   role: string;
   username: string;
 }
 
 function normalizeAccount(account: Account, token: string): UserInfo {
+  const roles = [account.role];
+  if (account.is_super_admin) {
+    roles.push('super_admin');
+  }
   return {
     avatar: import.meta.env.BASE_URL + 'huating-icon.png',
     desc: account.role,
-    homePath: account.role === 'admin' ? '/overview' : '/dashboard',
+    homePath: ['admin', 'project_manager', 'production_manager'].includes(account.role) ? '/overview' : '/dashboard',
     realName: account.real_name || account.username,
-    roles: [account.role],
+    roles,
     token,
     userId: String(account.id),
     username: account.username,
@@ -32,10 +37,26 @@ function normalizeAccount(account: Account, token: string): UserInfo {
 }
 
 export function localRedirect(value: unknown, fallback: string) {
-  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) {
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) return fallback;
+
+  try {
+    const origin = window.location.origin;
+    if (origin === 'null') return fallback;
+    const target = new URL(value, origin);
+    if (target.origin !== origin) return fallback;
+
+    const base = new URL(import.meta.env.BASE_URL, origin).pathname.replace(/\/$/, '');
+    const path = base && target.pathname.startsWith(`${base}/`)
+      ? target.pathname.slice(base.length)
+      : target.pathname;
+    const decodedPath = decodeURIComponent(path);
+    if (decodedPath.startsWith('//') || decodedPath.includes('\\') ||
+      /^\/(?:auth|login|register)(?:\/|$)/i.test(decodedPath)) return fallback;
+
+    return `${path}${target.search}${target.hash}`;
+  } catch {
     return fallback;
   }
-  return value;
 }
 
 export const useAuthStore = defineStore('auth', () => {
@@ -69,6 +90,8 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function logout() {
+    const mediaLogout = import.meta.env.BASE_URL.replace(/\/$/, '') + '/api/edu/auth/media-session';
+    void fetch(mediaLogout, { method: 'DELETE', credentials: 'same-origin', keepalive: true }).catch(() => {});
     sessionStorage.removeItem(sessionKey);
     localStorage.removeItem(rememberKey);
     resetAllStores();

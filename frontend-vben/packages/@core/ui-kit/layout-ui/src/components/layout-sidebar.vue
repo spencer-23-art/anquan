@@ -132,9 +132,11 @@ const style = computed((): CSSProperties => {
   return {
     '--scroll-shadow': 'var(--sidebar)',
     ...calcMenuWidthStyle(false),
-    height: props.mobile ? '100dvh' : `calc(100% - ${marginTop}px)`,
+    height: props.mobile ? 'var(--app-viewport-height, 100vh)' : `calc(100% - ${marginTop}px)`,
+    left: props.show ? 'var(--app-safe-left, 0px)' : 0,
     marginTop: `${marginTop}px`,
-    paddingTop: props.mobile ? 'env(safe-area-inset-top, 0px)' : `${paddingTop}px`,
+    paddingBottom: 'var(--app-safe-bottom, 0px)',
+    paddingTop: `calc(${paddingTop}px + var(--app-safe-top, 0px))`,
     zIndex,
     ...(isSidebarMixed && extraVisible.value ? { transition: 'none' } : {}),
   };
@@ -144,7 +146,9 @@ const extraStyle = computed((): CSSProperties => {
   const { extraWidth, show, width, zIndex } = props;
 
   return {
-    left: `${width}px`,
+    left: `calc(${width}px + var(--app-safe-left, 0px))`,
+    paddingBottom: 'var(--app-safe-bottom, 0px)',
+    paddingTop: 'var(--app-safe-top, 0px)',
     width: extraVisible.value && show ? `${extraWidth}px` : 0,
     zIndex,
   };

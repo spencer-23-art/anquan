@@ -449,6 +449,7 @@ const headerSlots = computed(() => {
       <template v-if="!isMobile && preferencesButtonPosition.fixed">
         <Preferences
           class="fixed top-1/2 right-0 z-100 -translate-y-1/2 transform"
+          :style="{ right: 'var(--app-safe-right, 0px)' }"
           @clear-preferences-and-logout="clearPreferencesAndLogout"
         />
       </template>

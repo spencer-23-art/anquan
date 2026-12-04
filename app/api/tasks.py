@@ -1,22 +1,22 @@
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session, joinedload
 
-from app.api.deps import get_current_user, get_db, require_admin
+from app.api.deps import TASK_DISPATCHER_ROLES, get_current_user, get_db, require_task_dispatcher
 from app.config import settings
 from app.core.uploads import read_image_upload
 from app.models.task import CheckItemStatus, ChecklistItem, Task, TaskKind, TaskStatus
 from app.models.user import User, UserRole
-from app.models.work_permit import PERMIT_DURATION_HOURS, PermitStatus, PermitType, WorkPermit
-from app.schemas.task import TaskCreate, TaskFromAI, TaskOut
+from app.models.work_permit import PermitStatus, PermitType, WorkPermit
+from app.schemas.task import ChecklistItemNote, ChecklistItemOut, TaskCreate, TaskFromAI, TaskOut
 from app.services.area_scope import ensure_active_area, ensure_area_access, managed_area_ids
+from app.services.permit_clock import calculate_end_time, get_permit_start_time
 from app.services.task_assignment import assignable_people, require_assignable, require_task_operator
 from app.services.task_context import clean_task_context_text, resolve_project_name
-from app.services.task_push import queue_task_push
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
@@ -28,24 +28,6 @@ def task_query(db: Session):
         joinedload(Task.assignee),
         joinedload(Task.associated_permits),
     )
-
-
-def local_now() -> datetime:
-    return datetime.now()
-
-
-def get_workday_start(now: datetime | None = None) -> datetime:
-    current = now or local_now()
-    return current.replace(hour=8, minute=0, second=0, microsecond=0)
-
-
-def get_permit_start_time(permit_type: PermitType, now: datetime | None = None) -> datetime:
-    current = now or local_now()
-    workday_start = get_workday_start(current)
-    planned_end = workday_start + timedelta(hours=PERMIT_DURATION_HOURS.get(permit_type, 168))
-    if current >= planned_end:
-        return current.replace(microsecond=0)
-    return workday_start
 
 
 def load_required_permits(task: Task) -> list[dict]:
@@ -95,7 +77,7 @@ def refresh_task_status(db: Session, task: Task) -> None:
 def create_task(
     data: TaskCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
+    current_user: User = Depends(require_task_dispatcher),
 ):
     ensure_active_area(db, data.area_id)
     ensure_area_access(db, current_user, data.area_id)
@@ -128,7 +110,6 @@ def create_task(
             )
         )
 
-    queue_task_push(db, task)
     db.commit()
     return task_query(db).filter(Task.id == task.id).first()
 
@@ -137,7 +118,7 @@ def create_task(
 def create_task_from_ai(
     data: TaskFromAI,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
+    current_user: User = Depends(require_task_dispatcher),
 ):
     ensure_active_area(db, data.area_id)
     ensure_area_access(db, current_user, data.area_id)
@@ -170,7 +151,6 @@ def create_task_from_ai(
             )
         )
 
-    queue_task_push(db, task)
     db.commit()
     return task_query(db).filter(Task.id == task.id).first()
 
@@ -182,12 +162,13 @@ def list_tasks(
     current_user: User = Depends(get_current_user),
 ):
     query = task_query(db)
-    if current_user.role != UserRole.ADMIN:
+    allowed_ids = managed_area_ids(db, current_user)
+    if current_user.role not in TASK_DISPATCHER_ROLES:
         query = query.filter(Task.assignee_id == current_user.id)
-    else:
-        allowed_ids = managed_area_ids(db, current_user)
-        if allowed_ids is not None:
-            query = query.filter(Task.area_id.in_(allowed_ids))
+        if current_user.role == UserRole.INSPECTOR:
+            query = query.filter(Task.area_id.in_(allowed_ids or []))
+    elif allowed_ids is not None:
+        query = query.filter(Task.area_id.in_(allowed_ids))
     if status_filter:
         query = query.filter(Task.status == status_filter)
     return query.order_by(Task.created_at.desc()).all()
@@ -198,14 +179,19 @@ def list_task_assignees(
     area_id: int,
     kind: TaskKind,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
+    current_user: User = Depends(require_task_dispatcher),
 ):
     if kind == TaskKind.LEGACY:
         raise HTTPException(422, "请选择安全或质量任务")
     ensure_active_area(db, area_id)
     ensure_area_access(db, current_user, area_id)
     return [
-        {"id": person.id, "real_name": person.real_name, "username": person.username}
+        {
+            "id": person.id,
+            "real_name": person.real_name,
+            "username": person.username,
+            "role": person.role.value,
+        }
         for person in assignable_people(db, area_id, kind).order_by(User.real_name, User.id).all()
     ]
 
@@ -219,18 +205,37 @@ def get_task(
     task = task_query(db).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    if current_user.role != UserRole.ADMIN and task.assignee_id != current_user.id:
+    if current_user.role not in TASK_DISPATCHER_ROLES and task.assignee_id != current_user.id:
         raise HTTPException(status_code=403, detail="No access to this task")
-    if current_user.role == UserRole.ADMIN:
+    if current_user.role in TASK_DISPATCHER_ROLES or current_user.role == UserRole.INSPECTOR:
         ensure_area_access(db, current_user, task.area_id)
     return task
+
+
+@router.put("/{task_id}/items/{item_id}/note", response_model=ChecklistItemOut)
+def update_item_note(
+    task_id: int,
+    item_id: int,
+    data: ChecklistItemNote,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    require_task_operator(db.get(Task, task_id), current_user)
+    item = db.query(ChecklistItem).filter_by(id=item_id, task_id=task_id).first()
+    if not item:
+        raise HTTPException(404, "检查项不存在")
+
+    item.note = data.note.strip() or None
+    db.commit()
+    db.refresh(item)
+    return item
 
 
 @router.post("/{task_id}/items/{item_id}/check")
 async def check_item(
     task_id: int,
     item_id: int,
-    note: str = Form(default=""),
+    note: str = Form(default="", max_length=1000),
     photo: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -264,7 +269,8 @@ async def check_item(
     item.photo_url = ",".join(existing)
 
     item.status = CheckItemStatus.CHECKED
-    item.note = note
+    if note.strip():
+        item.note = note.strip()
     item.checked_at = datetime.utcnow()
 
     refresh_task_status(db, task)
@@ -375,7 +381,7 @@ async def upload_required_permit_photo(
             description=permit_description,
             photo_url=photo_url,
             start_time=start_time,
-            end_time=start_time + timedelta(hours=PERMIT_DURATION_HOURS.get(permit_type, 168)),
+            end_time=calculate_end_time(permit_type, start_time),
             status=PermitStatus.ACTIVE,
             task_id=task.id,
         )
@@ -400,7 +406,7 @@ async def upload_required_permit_photo(
 def delete_task(
     task_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_admin),
+    current_user: User = Depends(require_task_dispatcher),
 ):
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:

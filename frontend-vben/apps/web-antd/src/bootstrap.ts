@@ -16,6 +16,7 @@ import { initSetupVbenForm } from './adapter/form';
 import App from './app.vue';
 import { router } from './router';
 import './styles/mobile.css';
+import './views/edu/edu-system.css';
 
 async function bootstrap(namespace: string) {
   // 初始化组件适配器

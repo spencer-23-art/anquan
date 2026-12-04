@@ -7,10 +7,11 @@ from app.api.deps import get_current_user, get_db, require_admin
 from app.models.area import Area
 from app.models.fine_ticket import FineTicket
 from app.models.task import Task
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.models.work_permit import WorkPermit
 from app.schemas.area import AreaCreate, AreaOut, AreaUpdate
 from app.services.area_scope import collect_descendant_area_ids, ensure_area_access, is_super_admin, managed_area_ids
+from app.edu.security import invalidate_host_area_cache
 
 router = APIRouter(prefix="/api/areas", tags=["areas"])
 
@@ -58,7 +59,7 @@ def list_areas(
 
     allowed_ids = managed_area_ids(db, current_user)
     if allowed_ids is not None and (not include_all or not is_super_admin(current_user)):
-        if not allowed_ids:
+        if not allowed_ids and current_user.role not in (UserRole.INSPECTOR, UserRole.EXTERNAL):
             task_area_ids = db.query(Task.area_id).filter(Task.assignee_id == current_user.id)
             permit_area_ids = db.query(WorkPermit.area_id).filter(
                 (WorkPermit.applicant_id == current_user.id)
@@ -92,6 +93,7 @@ def create_area(
     area = Area(name=name, parent_id=data.parent_id, description=(data.description or "").strip() or None)
     db.add(area)
     db.commit()
+    invalidate_host_area_cache()
     db.refresh(area)
     return area
 
@@ -134,6 +136,7 @@ def update_area(
     if "is_active" in payload:
         area.is_active = payload["is_active"]
     db.commit()
+    invalidate_host_area_cache()
     db.refresh(area)
     return area
 
@@ -152,6 +155,7 @@ def archive_area(
     descendants = collect_descendant_area_ids(db, area.id)
     db.query(Area).filter(Area.id.in_(descendants)).update({Area.is_active: False}, synchronize_session=False)
     db.commit()
+    invalidate_host_area_cache()
     db.refresh(area)
     return area
 
@@ -174,6 +178,7 @@ def restore_area(
     descendants = collect_descendant_area_ids(db, area.id)
     db.query(Area).filter(Area.id.in_(descendants)).update({Area.is_active: True}, synchronize_session=False)
     db.commit()
+    invalidate_host_area_cache()
     db.refresh(area)
     return area
 
@@ -202,3 +207,4 @@ def delete_area(
         )
     db.delete(area)
     db.commit()
+    invalidate_host_area_cache()

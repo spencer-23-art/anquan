@@ -2,7 +2,8 @@ fastapi
 uvicorn[standard]
 sqlalchemy
 pydantic-settings
-python-jose
+PyJWT>=2.15,<3
+tzdata
 passlib[bcrypt]
 bcrypt
 httpx
@@ -10,3 +11,14 @@ apscheduler
 python-multipart
 python-docx
 Pillow
+cryptography>=46
+openpyxl>=3.1
+reportlab>=4.4
+pypdf>=5
+python-dotenv>=1
+rapidocr_onnxruntime
+modelscope
+opencv-python-headless
+numpy
+pyyaml
+document-preprocessor

@@ -8,6 +8,7 @@ export const overridesPreferences = defineOverridesPreferences({
     defaultAvatar: logo,
     defaultHomePath: '/dashboard',
     enableCheckUpdates: false,
+    enablePreferences: false,
     enableRefreshToken: false,
     locale: 'zh-CN',
     loginExpiredMode: 'page',

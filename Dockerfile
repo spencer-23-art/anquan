@@ -12,15 +12,20 @@ ENV VITE_BASE=${VITE_BASE_PATH}
 RUN pnpm -F @vben/web-antd run build
 
 # ---- Stage 2: Python runtime ----
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 WORKDIR /app
 
 RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g; s|security.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources
 
-# Install system dependencies
+# Install system dependencies (including OpenCV / ONNX / CJK PDF font support)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
+    libglib2.0-0 \
+    libgomp1 \
+    libgl1 \
+    libxcb1 \
+    fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy backend

@@ -2,9 +2,13 @@
 import { computed, onMounted, ref } from 'vue';
 import { Page } from '@vben/common-ui';
 import { preferences, updatePreferences } from '@vben/preferences';
+import { useUserStore } from '@vben/stores';
 import { Alert, Button, Card, Form, FormItem, Input, InputPassword, Radio, Select, Space, Switch, Tag, message } from 'ant-design-vue';
+import { isSuperAdminRole } from '#/api/fieldwork';
 import { requestClient } from '#/api/request';
 interface Provider { id?: string; name: string; base_url: string; model: string; enabled: boolean; api_key?: string; api_key_masked?: string }
+const userStore = useUserStore();
+const isSuperAdmin = computed(() => isSuperAdminRole(userStore.userRoles));
 const providers = ref<Provider[]>([]);
 const defaultId = ref('');
 const loading = ref(false);
@@ -12,6 +16,7 @@ const saving = ref(false);
 const failed = ref(false);
 const theme = computed({ get: () => preferences.theme.mode, set: (mode) => updatePreferences({ theme: { mode } }) });
 async function load() {
+  if (!isSuperAdmin.value) return;
   loading.value = true;
   failed.value = false;
   try {
@@ -22,14 +27,16 @@ async function load() {
   finally { loading.value = false; }
 }
 function add() {
+  if (!isSuperAdmin.value) return;
   providers.value.push({ id: crypto.randomUUID(), name: '', base_url: '', model: '', enabled: true, api_key: '' });
 }
 function remove(index: number) {
+  if (!isSuperAdmin.value) return;
   if (providers.value[index]?.id === defaultId.value) defaultId.value = '';
   providers.value.splice(index, 1);
 }
 async function save() {
-  if (saving.value || loading.value || failed.value) return;
+  if (!isSuperAdmin.value || saving.value || loading.value || failed.value) return;
   if (providers.value.some((item) => !item.name.trim() || !item.base_url.trim() || !item.model.trim())) {
     message.warning('请填写每个接口的名称、地址和模型');
     return;
@@ -47,7 +54,8 @@ onMounted(load);
 
 <template>
   <Page title="系统设置">
-    <div class="grid gap-4">
+    <Alert v-if="!isSuperAdmin" type="error" show-icon message="无权限访问系统设置" description="系统设置仅对超级管理员开放，其他角色无法查看或修改。" />
+    <div v-else class="grid gap-4">
       <Card title="外观">
         <Radio.Group v-model:value="theme" option-type="button" button-style="solid"
           :options="[{ label: '浅色', value: 'light' }, { label: '深色', value: 'dark' }, { label: '跟随系统', value: 'auto' }]" />

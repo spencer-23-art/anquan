@@ -4,11 +4,14 @@ from datetime import datetime
 from sqlalchemy import Column, DateTime, Enum as SAEnum, ForeignKey, Integer, String
 from sqlalchemy.orm import relationship
 
+from app.config import settings
 from app.database import Base
 
 
 class UserRole(str, enum.Enum):
     ADMIN = "admin"
+    PROJECT_MANAGER = "project_manager"
+    PRODUCTION_MANAGER = "production_manager"
     INSPECTOR = "inspector"
     CONSTRUCTOR = "constructor"
     EXTERNAL = "external"
@@ -38,3 +41,7 @@ class User(Base):
     created_tasks = relationship("Task", back_populates="creator", foreign_keys="Task.creator_id")
     work_permits = relationship("WorkPermit", back_populates="applicant", foreign_keys="WorkPermit.applicant_id")
     managed_area = relationship("Area", back_populates="managed_users")
+
+    @property
+    def is_super_admin(self) -> bool:
+        return self.role == UserRole.ADMIN and self.username == settings.ADMIN_USERNAME

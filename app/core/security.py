@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 from typing import Any, Optional, Union
 
 import bcrypt
-from jose import JWTError, jwt
+import jwt
 from passlib.context import CryptContext
 
 from app.config import settings
@@ -61,10 +61,13 @@ def create_access_token(
     return encoded_jwt
 
 
-def decode_access_token(token: str) -> Optional[str]:
+def decode_access_claims(token: str) -> dict[str, Any] | None:
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        subject = payload.get("sub")
-        return str(subject) if subject is not None else None
-    except JWTError:
+        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], options={"require": ["exp", "sub"]})
+    except jwt.InvalidTokenError:
         return None
+
+
+def decode_access_token(token: str) -> Optional[str]:
+    claims = decode_access_claims(token)
+    return claims["sub"] if claims else None

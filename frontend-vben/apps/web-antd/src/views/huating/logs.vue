@@ -4,16 +4,22 @@ import { Page } from '@vben/common-ui';
 import { useUserStore } from '@vben/stores';
 import { Alert, Button, Card, Select, Space, message } from 'ant-design-vue';
 import ResponsiveTable from './ResponsiveTable.vue';
-import { dateTime, download, getUsers, today } from '#/api/fieldwork';
+import { dateTime, download, getUsers, isDispatcherRole, today } from '#/api/fieldwork';
 import { requestClient } from '#/api/request';
 import { useRecords } from './useRecords';
 
 const account = useUserStore();
-const admin = computed(() => account.userRoles.includes('admin'));
+const admin = computed(() => isDispatcherRole(account.userRoles));
 const date = ref(today());
 const subjectId = ref<number>();
 const busy = ref(false);
-const users = useRecords(async () => admin.value ? (await getUsers()).filter((user) => user.role === 'inspector' && user.status === 'approved') : []);
+const users = useRecords(async () =>
+  admin.value
+    ? (await getUsers('approved')).filter(
+        (user) => (user.role === 'inspector' || user.role === 'production_manager') && user.status === 'approved',
+      )
+    : [],
+);
 const history = useRecords(() => requestClient.get<Array<{id: number; log_date: string; created_at: string; subject_user: {real_name: string}; exported_by: {real_name: string}}>>(
   '/safety-logs/history', { params: { user_id: subjectId.value } },
 ));

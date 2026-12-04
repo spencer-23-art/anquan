@@ -4,7 +4,7 @@
 
 Android 套壳仅在应用内打开 https://alphaazure.top/anquan/，以当前线上 Web 为准。重新打开应用可加载最新页面，无需为网页改动安装新的 APK。Android 7 起可安装，建议使用最新的 Android System WebView。
 
-应用使用提供的 `logo2.png` 作为启动器图标。支持高刷的设备会收到系统刷新率偏好；实际刷新率由系统、WebView 与省电设置决定。原来的 Expo 安装包使用不同包名，可以并存。后续套壳 APK 通过同一证书签名，可以覆盖升级。
+应用使用提供的 `logo2.png` 作为启动器图标。支持高刷的设备会收到系统刷新率偏好；实际刷新率由系统、WebView 与省电设置决定。Expo 客户端已停止维护，Android 客户端只发布套壳 APK。后续 APK 使用同一证书签名，可以覆盖升级。
 
 ## 构建
 

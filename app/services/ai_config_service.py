@@ -231,23 +231,6 @@ def get_runtime_providers(db: Session, provider_id: str | None = None) -> list[d
     return ordered
 
 
-def _extract_error_text(response: httpx.Response) -> str:
-    try:
-        data = response.json()
-    except ValueError:
-        return response.text.strip() or "empty response body"
-
-    if isinstance(data, dict):
-        error = data.get("error")
-        if isinstance(error, dict):
-            return str(error.get("message") or error.get("msg") or json.dumps(error, ensure_ascii=False))
-        if error:
-            return str(error)
-        if data.get("message"):
-            return str(data["message"])
-    return json.dumps(data, ensure_ascii=False)
-
-
 def request_chat_completion(
     db: Session,
     *,
@@ -284,7 +267,7 @@ def request_chat_completion(
                     },
                 )
                 if response.status_code != 200:
-                    errors.append(f"{provider_name}: HTTP {response.status_code} {_extract_error_text(response)}")
+                    errors.append(f"{provider_name}: HTTP {response.status_code}")
                     continue
                 try:
                     payload = response.json()
@@ -296,7 +279,7 @@ def request_chat_completion(
                     continue
                 return provider, payload
             except httpx.RequestError as exc:
-                errors.append(f"{provider_name}: {exc}")
+                errors.append(f"{provider_name}: {type(exc).__name__}")
                 continue
 
     raise ValueError("所有已启用 AI 接口都不可用：" + "；".join(errors))

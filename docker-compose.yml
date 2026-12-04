@@ -30,6 +30,10 @@ services:
       - ADMIN_USERNAME=${ADMIN_USERNAME:?Set ADMIN_USERNAME in .env before deployment}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env before deployment}
       - ADMIN_REAL_NAME=${ADMIN_REAL_NAME:-管理员}
+      - EDU_DATA_DIR=${EDU_DATA_DIR:-/app/data/edu}
+      - EDU_BASE_PATH=${EDU_BASE_PATH:-${VITE_BASE_PATH:-/}}
+      - EDU_PUBLIC_ORIGIN=${EDU_PUBLIC_ORIGIN:-}
+      - EDU_SECURE_COOKIE=${EDU_SECURE_COOKIE:-0}
 
 networks:
   anquan_net:

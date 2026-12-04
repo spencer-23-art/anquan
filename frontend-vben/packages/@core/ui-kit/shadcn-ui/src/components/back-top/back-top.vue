@@ -21,8 +21,8 @@ const props = withDefaults(defineProps<Props>(), {
 });
 
 const backTopStyle = computed(() => ({
-  bottom: `${props.bottom}px`,
-  right: `${props.right}px`,
+  bottom: `calc(${props.bottom}px + var(--app-safe-bottom, 0px))`,
+  right: `calc(${props.right}px + var(--app-safe-right, 0px))`,
 }));
 
 const { handleClick, visible } = useBackTop(props);

@@ -13,22 +13,32 @@ def collect_descendant_area_ids(db: Session, root_area_id: int | None) -> list[i
     if root_area_id is None:
         return []
 
+    rows = db.query(Area.id, Area.parent_id).all()
+    children_map: dict[int | None, list[int]] = {}
+    for area_id, parent_id in rows:
+        children_map.setdefault(parent_id, []).append(area_id)
+
     ids: list[int] = []
+    seen: set[int] = set()
     pending = [root_area_id]
     while pending:
         current_id = pending.pop(0)
-        if current_id in ids:
+        if current_id in seen:
             continue
+        seen.add(current_id)
         ids.append(current_id)
-        children = db.query(Area.id).filter(Area.parent_id == current_id).all()
-        pending.extend(child.id for child in children)
+        pending.extend(children_map.get(current_id, ()))
     return ids
 
 
 def managed_area_ids(db: Session, user: User) -> list[int] | None:
-    if is_super_admin(user):
+    if is_super_admin(user) or user.role == UserRole.ADMIN:
         return None
-    if user.role not in (UserRole.ADMIN, UserRole.EXTERNAL):
+    if user.role in (UserRole.PROJECT_MANAGER, UserRole.PRODUCTION_MANAGER):
+        if user.managed_area_id is None:
+            return None
+        return collect_descendant_area_ids(db, user.managed_area_id)
+    if user.role not in (UserRole.INSPECTOR, UserRole.EXTERNAL):
         return []
     if user.managed_area_id is None:
         return []
@@ -36,7 +46,12 @@ def managed_area_ids(db: Session, user: User) -> list[int] | None:
 
 
 def is_area_scoped_user(user: User) -> bool:
-    return user.role in (UserRole.ADMIN, UserRole.EXTERNAL)
+    return user.role in (
+        UserRole.PROJECT_MANAGER,
+        UserRole.PRODUCTION_MANAGER,
+        UserRole.INSPECTOR,
+        UserRole.EXTERNAL,
+    )
 
 
 def ensure_area_access(db: Session, user: User, area_id: int) -> None:

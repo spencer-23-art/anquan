@@ -1,14 +1,14 @@
 <script lang="ts" setup>
 import type { CheckItem, RequiredPermit, Task } from '#/api/fieldwork';
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Page } from '@vben/common-ui';
-import { ArrowLeft, RotateCw } from '@vben/icons';
+import { ArrowLeft, MessageSquareCode, RotateCw } from '@vben/icons';
 import { usePreferences } from '@vben/preferences';
 import { useUserStore } from '@vben/stores';
 import { Alert, Button, Card, Empty, Input, Modal, Progress, Select, Space, Tag, message } from 'ant-design-vue';
 import ResponsiveTable from './ResponsiveTable.vue';
-import { dateTime, formData, getTaskList, permitLabels, taskStatus } from '#/api/fieldwork';
+import { dateTime, formData, getTaskList, isDispatcherRole, permitLabels, taskStatus } from '#/api/fieldwork';
 import { requestClient } from '#/api/request';
 import PhotoCapture from './PhotoCapture.vue';
 import PhotoEvidence from './PhotoEvidence.vue';
@@ -22,6 +22,7 @@ const { rows, loading, failed, load } = useRecords(getTaskList);
 const search = ref('');
 const status = ref(typeof route.query.status === 'string' ? route.query.status : '');
 const type = ref('');
+const ownerScope = ref(route.query.mine === '1' ? 'mine' : '');
 const taskId = computed(() => {
   if (typeof route.query.task !== 'string') return undefined;
   const id = Number(route.query.task);
@@ -30,13 +31,15 @@ const taskId = computed(() => {
 const mobileDetail = computed(() => isMobile.value && taskId.value != null);
 const uploading = ref(false);
 const notes = ref<Record<number, string>>({});
+const savingNote = ref<number>();
 const permitTarget = ref<{ permit: RequiredPermit; index: number }>();
 const owner = ref('');
-const admin = computed(() => user.userRoles.includes('admin'));
+const admin = computed(() => isDispatcherRole(user.userRoles));
 const selected = computed(() => rows.value.find((task) => task.id === taskId.value));
 const canExecute = computed(() => String(selected.value?.assignee_id) === user.userInfo?.userId);
 const list = computed(() => rows.value.filter((task) =>
   (!status.value || task.status === status.value) && (!type.value || task.kind === type.value)
+  && (ownerScope.value !== 'mine' || String(task.assignee_id) === user.userInfo?.userId)
   && [task.title, task.project_name, task.area?.name, task.assignee?.real_name, task.work_point, task.process_name].join(' ').includes(search.value.trim()),
 ));
 const taskDays = computed(() => {
@@ -56,6 +59,7 @@ const columns = [
 watch(() => route.query.status, (value) => { status.value = typeof value === 'string' ? value : ''; });
 const detailHeading = ref<HTMLElement>();
 watch(taskId, (id, previousId) => {
+  notes.value = {};
   permitTarget.value = undefined;
   if (!isMobile.value) return;
   if (id) detailHeading.value?.focus({ preventScroll: true });
@@ -84,21 +88,60 @@ const guidance = computed(() => new Map(selected.value?.checklist_items.map((ite
   return [item, { inspection, photo, measure }] as const;
 })));
 
+async function editNote(item: CheckItem) {
+  if (item.id == null || notes.value[item.id] !== undefined) return;
+  notes.value[item.id] = item.note ?? '';
+  await nextTick();
+  document.getElementById(`task-note-${item.id}`)?.focus({ preventScroll: true });
+}
+
+async function closeNote(id: number) {
+  delete notes.value[id];
+  await nextTick();
+  document.getElementById(`task-note-button-${id}`)?.focus({ preventScroll: true });
+}
+
+async function saveNote(item: CheckItem) {
+  const task = selected.value;
+  const id = item.id;
+  if (!task || id == null || savingNote.value != null || uploading.value || loading.value) return;
+  const draft = notes.value[id];
+  if (draft === undefined) return;
+  const note = draft.trim();
+  if (note === (item.note ?? '')) {
+    await closeNote(id);
+    return;
+  }
+  savingNote.value = id;
+  try {
+    const saved = await requestClient.put<{ note: string | null }>(`/tasks/${task.id}/items/${id}/note`, { note });
+    rows.value = rows.value.map((row) => row.id === task.id ? {
+      ...row,
+      checklist_items: row.checklist_items.map((entry) => entry.id === id
+        ? { ...entry, note: saved.note ?? undefined }
+        : entry),
+    } : row);
+    if (taskId.value === task.id && notes.value[id] === draft) await closeNote(id);
+    message.success('备注已保存');
+  } catch { /* The request client reports the error; keep the draft for retry. */ }
+  finally { savingNote.value = undefined; }
+}
+
 async function uploadItem(item: CheckItem, photo: File) {
-  if (!selected.value || uploading.value || item.id == null) return;
+  if (!selected.value || uploading.value || savingNote.value != null || item.id == null) return;
   uploading.value = true;
   const id = item.id;
   try {
     const action = item.status === 'checked' ? 'add-photo' : 'check';
     await requestClient.post('/tasks/' + selected.value.id + '/items/' + id + '/' + action,
-      formData({ photo, note: notes.value[id] || item.note || '' }));
+      formData({ photo }));
     await load();
     message.success('照片已上传');
   } catch { /* The failed operation is reported by the request client. */ }
   finally { uploading.value = false; }
 }
 async function uploadPermit(photo: File) {
-  if (!selected.value || !permitTarget.value || !owner.value.trim() || uploading.value) return;
+  if (!selected.value || !permitTarget.value || !owner.value.trim() || uploading.value || savingNote.value != null) return;
   uploading.value = true;
   try {
     const { index, permit } = permitTarget.value;
@@ -120,10 +163,16 @@ function remove(task: Task) {
 
 <template>
   <Page :header-class="isMobile ? 'items-center px-3 py-2.5' : undefined" :content-class="isMobile ? 'p-3' : undefined">
-    <template #title><h1 class="text-lg font-semibold">{{ mobileDetail ? '任务详情' : admin ? '任务执行监控' : '我的任务' }}</h1></template>
-    <template v-if="isMobile" #extra>
-      <Button v-if="mobileDetail" @click="closeTask"><template #icon><ArrowLeft :size="16" /></template>返回任务</Button>
-      <Button v-else :loading="loading" aria-label="刷新任务" @click="load"><template #icon><RotateCw :size="16" /></template></Button>
+    <template #title>
+      <div class="flex min-w-0 items-center gap-2">
+        <Button v-if="mobileDetail" class="size-11 shrink-0" type="text" aria-label="返回任务列表" title="返回任务列表" @click="closeTask">
+          <template #icon><ArrowLeft :size="20" aria-hidden="true" /></template>
+        </Button>
+        <h1 class="text-lg font-semibold">{{ mobileDetail ? '任务详情' : admin ? '任务执行监控' : '我的任务' }}</h1>
+      </div>
+    </template>
+    <template v-if="isMobile && !mobileDetail" #extra>
+      <Button :loading="loading" aria-label="刷新任务" @click="load"><template #icon><RotateCw :size="16" /></template></Button>
     </template>
     <Card v-if="!mobileDetail" :bordered="!isMobile" :body-style="isMobile ? { padding: 0 } : undefined" :class="{ 'bg-transparent!': isMobile }">
       <template v-if="!isMobile" #extra><Button :loading="loading" @click="load">刷新</Button></template>
@@ -133,6 +182,8 @@ function remove(task: Task) {
           :options="[{ value: '', label: '全部状态' }, ...Object.entries(taskStatus).map(([value, entry]) => ({ value, label: entry.text }))]" />
         <Select v-model:value="type" aria-label="任务类型" class="min-w-0 md:w-32"
           :options="[{ value: '', label: '全部类型' }, { value: 'safety', label: '安全任务' }, { value: 'quality', label: '质量任务' }]" />
+        <Select v-if="admin" v-model:value="ownerScope" aria-label="任务归属" class="col-span-2 min-w-0 md:w-32"
+          :options="[{ value: '', label: '全部任务' }, { value: 'mine', label: '指派给我' }]" />
       </div>
       <Alert v-if="failed" class="mb-4" message="任务加载失败" type="error" />
       <div v-if="isMobile" class="grid min-w-0 gap-4">
@@ -195,21 +246,37 @@ function remove(task: Task) {
         </section>
         <section class="min-w-0" aria-labelledby="task-checklist">
           <h2 id="task-checklist" class="mb-2 font-semibold">{{ selected.kind === 'quality' ? '质量检查清单' : '风险巡检清单' }}（{{ selected.checklist_items.length }} 项）</h2>
-          <div class="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3" :class="admin ? 'md:grid-cols-2 xl:grid-cols-4' : 'md:grid-cols-2'">
+          <div class="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3" :class="admin && !canExecute ? 'md:grid-cols-2 xl:grid-cols-4' : 'md:grid-cols-2'">
             <Card v-for="(item, index) in selected.checklist_items" :key="item.id ?? index" class="min-w-0" size="small" :title="'检查项 ' + (index + 1)">
               <template #extra><Tag :color="item.status === 'checked' ? 'green' : 'orange'">{{ item.status === 'checked' ? '已检查' : '待检查' }}</Tag></template>
               <p class="font-medium whitespace-pre-wrap">{{ item.risk_description }}</p>
-              <dl v-if="!admin" class="mt-3 grid min-w-0 gap-3 text-sm">
+              <dl v-if="canExecute || !admin" class="mt-3 grid min-w-0 gap-3 text-sm">
                 <div v-if="guidance.get(item)?.inspection"><dt class="font-semibold">{{ selected.kind === 'quality' ? '检查要点' : '如何排查' }}</dt><dd class="mt-1 whitespace-pre-wrap">{{ guidance.get(item)?.inspection }}</dd></div>
                 <div v-if="guidance.get(item)?.photo"><dt class="font-semibold">必须拍什么照片</dt><dd class="mt-1 whitespace-pre-wrap">{{ guidance.get(item)?.photo }}</dd></div>
                 <div v-if="guidance.get(item)?.measure"><dt class="font-semibold">发现问题怎么处理</dt><dd class="mt-1 whitespace-pre-wrap">{{ guidance.get(item)?.measure }}</dd></div>
               </dl>
               <PhotoEvidence v-if="item.photo_url" :value="item.photo_url" alt="检查项照片" />
-              <p v-if="item.note" class="text-muted-foreground mt-2 text-sm whitespace-pre-wrap">现场备注：{{ item.note }}</p>
+              <p v-if="item.note && (item.id == null || notes[item.id] === undefined)" class="text-muted-foreground mt-2 text-sm whitespace-pre-wrap">现场备注：{{ item.note }}</p>
               <p v-if="item.checked_at" class="text-muted-foreground mt-2 text-xs">完成时间：{{ dateTime(item.checked_at) }}</p>
               <div v-if="canExecute && item.id != null" class="mt-2 grid gap-2">
-                <Input v-if="item.status !== 'checked'" v-model:value="notes[item.id]" aria-label="检查备注" placeholder="检查备注" />
-                <PhotoCapture :label="item.photo_url ? '追加照片' : '现场拍照'" :loading="uploading" @photo="(photo) => uploadItem(item, photo)" />
+                <div class="flex flex-wrap items-center gap-2">
+                  <PhotoCapture :label="item.photo_url ? '追加照片' : '现场拍照'" :loading="uploading || savingNote != null" @photo="(photo) => uploadItem(item, photo)" />
+                  <Button :id="`task-note-button-${item.id}`" :aria-controls="`task-note-form-${item.id}`"
+                    :aria-expanded="notes[item.id] !== undefined" @click="editNote(item)">
+                    <MessageSquareCode :size="15" aria-hidden="true" /> {{ item.note ? '编辑备注' : '添加备注' }}
+                  </Button>
+                </div>
+                <form v-if="notes[item.id] !== undefined" :id="`task-note-form-${item.id}`" method="post"
+                  :aria-labelledby="`task-note-label-${item.id}`" class="grid min-w-0 gap-2" @submit.prevent="saveNote(item)">
+                  <label :id="`task-note-label-${item.id}`" :for="`task-note-${item.id}`" class="text-sm font-medium">现场备注</label>
+                  <Input.TextArea :id="`task-note-${item.id}`" v-model:value="notes[item.id]" name="note" :rows="2"
+                    :maxlength="1000" :readonly="savingNote === item.id" placeholder="例如：设备运行中，停机后补拍" />
+                  <div class="flex flex-wrap items-center gap-2">
+                    <Button type="primary" html-type="submit" :loading="savingNote === item.id"
+                      :disabled="uploading || loading || savingNote != null">保存备注</Button>
+                    <Button html-type="button" :disabled="savingNote === item.id" @click="closeNote(item.id)">取消</Button>
+                  </div>
+                </form>
               </div>
             </Card>
           </div>
@@ -222,7 +289,7 @@ function remove(task: Task) {
     <Modal :open="Boolean(permitTarget)" title="作业票负责人" :footer="null" @cancel="permitTarget = undefined">
       <label for="field-permit-owner" class="mb-2 block">负责人</label>
       <Input id="field-permit-owner" v-model:value="owner" :maxlength="50" />
-      <div v-if="owner.trim()" class="mt-3"><PhotoCapture label="现场拍照" :loading="uploading" @photo="uploadPermit" /></div>
+      <div v-if="owner.trim()" class="mt-3"><PhotoCapture label="现场拍照" :loading="uploading || savingNote != null" @photo="uploadPermit" /></div>
     </Modal>
   </Page>
 </template>

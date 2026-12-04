@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_db
+from app.api.deps import TASK_DISPATCHER_ROLES, get_current_user, get_db
 from app.models.area import Area
 from app.models.fine_ticket import FineTicket, FineTicketType
 from app.models.task import Task
@@ -31,14 +31,20 @@ router = APIRouter(prefix="/api/fines", tags=["fines"])
 
 
 def ensure_fine_access(db: Session, current_user: User, record: FineTicket) -> None:
-    if is_super_admin(current_user):
+    if is_super_admin(current_user) or current_user.role == UserRole.ADMIN:
         return
-    if current_user.role != UserRole.ADMIN:
+    if current_user.role not in TASK_DISPATCHER_ROLES:
         if record.creator_id != current_user.id:
             raise HTTPException(status_code=403, detail="No permission to access this fine ticket")
+        if current_user.role == UserRole.INSPECTOR:
+            if not record.area_id:
+                raise HTTPException(status_code=403, detail="No permission to access this fine ticket")
+            ensure_area_access(db, current_user, record.area_id)
         return
 
-    allowed_ids = managed_area_ids(db, current_user) or []
+    allowed_ids = managed_area_ids(db, current_user)
+    if allowed_ids is None:
+        return
     if not record.area_id or record.area_id not in allowed_ids:
         raise HTTPException(status_code=403, detail="No permission to access this fine ticket")
 
@@ -49,7 +55,7 @@ def ensure_fine_area_access(db: Session, current_user: User, area_id: int) -> No
         raise HTTPException(status_code=404, detail="Area not found")
     if not area.is_active:
         raise HTTPException(status_code=409, detail="Archived areas cannot receive new fine tickets")
-    if current_user.role in (UserRole.ADMIN, UserRole.EXTERNAL):
+    if current_user.role in (*TASK_DISPATCHER_ROLES, UserRole.EXTERNAL):
         ensure_area_access(db, current_user, area_id)
         return
 
@@ -244,11 +250,18 @@ def fine_ticket_history(
     current_user: User = Depends(get_current_user),
 ):
     query = db.query(FineTicket)
-    if is_super_admin(current_user):
+    if is_super_admin(current_user) or current_user.role == UserRole.ADMIN:
         pass
-    elif current_user.role == UserRole.ADMIN:
-        allowed_ids = managed_area_ids(db, current_user) or []
-        query = query.filter(FineTicket.area_id.in_(allowed_ids))
+    elif current_user.role in TASK_DISPATCHER_ROLES:
+        allowed_ids = managed_area_ids(db, current_user)
+        if allowed_ids is not None:
+            query = query.filter(FineTicket.area_id.in_(allowed_ids))
+    elif current_user.role == UserRole.INSPECTOR:
+        allowed_ids = managed_area_ids(db, current_user)
+        query = query.filter(
+            FineTicket.creator_id == current_user.id,
+            FineTicket.area_id.in_(allowed_ids or []),
+        )
     else:
         query = query.filter(FineTicket.creator_id == current_user.id)
     records = query.order_by(FineTicket.created_at.desc()).all()

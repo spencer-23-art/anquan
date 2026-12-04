@@ -1,14 +1,14 @@
 import json
 import re
-import uuid
 from typing import Optional
 
 from sqlalchemy.orm import Session
 
 from app.services import ai_config_service
 from app.services.ai_json_recovery import looks_like_raw_json, parse_ai_json_response, strip_ai_wrappers
+from app.services.analysis_sessions import AnalysisSessions
 
-_sessions: dict[str, list[dict]] = {}
+_sessions = AnalysisSessions()
 
 SYSTEM_PROMPT = """
 你是一位工程施工质量控制专家，负责把用户描述的施工场景分析成可下发的质量检查任务。
@@ -256,30 +256,6 @@ QUALITY_PROCESS_TEMPLATES = [
 ]
 
 
-def _normalize_ai_content(content: str) -> str:
-    text = str(content or "").strip()
-    text = re.sub(r"<think>[\s\S]*?</think>", "", text, flags=re.IGNORECASE).strip()
-    if "</think>" in text:
-        text = text.split("</think>")[-1].strip()
-    if text.startswith("```json"):
-        text = text[7:].strip()
-    elif text.startswith("```"):
-        text = text[3:].strip()
-    if text.endswith("```"):
-        text = text[:-3].strip()
-
-    start = text.find("{")
-    end = text.rfind("}")
-    if start != -1 and end != -1 and end > start:
-        candidate = text[start : end + 1].strip()
-        try:
-            json.loads(candidate)
-            return candidate
-        except json.JSONDecodeError:
-            pass
-    return text
-
-
 def _split_question_lines(text: str) -> list[str]:
     candidates: list[str] = []
     for line in str(text or "").splitlines():
@@ -472,12 +448,11 @@ def chat(
     user_message: str,
     db: Session,
     provider_id: Optional[str] = None,
+    *,
+    user_id: int,
+    area_id: int | None,
 ) -> tuple[str, str, str]:
-    if not session_id or session_id not in _sessions:
-        session_id = str(uuid.uuid4())[:8]
-        _sessions[session_id] = [{"role": "system", "content": SYSTEM_PROMPT}]
-
-    messages = _sessions[session_id]
+    session_id, messages = _sessions.begin(user_id, area_id, session_id, SYSTEM_PROMPT)
     messages.append({"role": "user", "content": user_message})
 
     try:
@@ -504,25 +479,11 @@ def chat(
 
         content = json.dumps(normalized, ensure_ascii=False)
         messages.append({"role": "assistant", "content": content})
+        _sessions.save(user_id, area_id, session_id, messages)
         return session_id, normalized["type"], content
-    except Exception as exc:
-        messages.pop()
-        raise ValueError(f"AI 服务异常：{exc}") from exc
+    except (IndexError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("AI 返回格式异常，请稍后重试") from exc
 
 
-def get_last_checklist(session_id: str) -> Optional[dict]:
-    messages = _sessions.get(session_id, [])
-    for message in reversed(messages):
-        if message["role"] != "assistant":
-            continue
-        try:
-            parsed = json.loads(_normalize_ai_content(message["content"]))
-        except Exception:
-            continue
-        if parsed.get("type") == "checklist":
-            return parsed
-    return None
-
-
-def clear_session(session_id: str) -> None:
-    _sessions.pop(session_id, None)
+def get_last_checklist(session_id: str, *, user_id: int, area_id: int) -> Optional[dict]:
+    return _sessions.last_checklist(user_id, area_id, session_id)

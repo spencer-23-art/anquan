@@ -5,7 +5,7 @@ import { Page } from '@vben/common-ui';
 import { useUserStore } from '@vben/stores';
 import { Alert, Button, Card, Form, FormItem, Input, Modal, Select, Space, Tag, message } from 'ant-design-vue';
 import ResponsiveTable from './ResponsiveTable.vue';
-import { areaOptions, dateTime, formData, getAreas, permitLabels } from '#/api/fieldwork';
+import { areaOptions, dateTime, formData, getAreas, isDispatcherRole, permitLabels } from '#/api/fieldwork';
 import { requestClient } from '#/api/request';
 import PhotoCapture from './PhotoCapture.vue';
 import PhotoEvidence from './PhotoEvidence.vue';
@@ -28,7 +28,7 @@ const options = Object.entries(permitLabels).map(([value, label]) => ({ value, l
 function status(row: Permit) {
   return row.end_time && new Date(row.end_time).getTime() <= Date.now() ? 'expired' : row.status;
 }
-const owns = (row: Permit) => users.userRoles.includes('admin') || String(row.applicant_id) === users.userInfo?.userId;
+const owns = (row: Permit) => isDispatcherRole(users.userRoles) || String(row.applicant_id) === users.userInfo?.userId;
 const list = computed(() => rows.value.filter((row) =>
   (!filter.value || status(row) === filter.value) &&
   [row.responsible_person, row.area?.name, permitLabels[row.type], row.description].join(' ').includes(search.value.trim()),

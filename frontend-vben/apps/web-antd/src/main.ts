@@ -3,6 +3,22 @@ import { unmountGlobalLoading } from '@vben/utils';
 
 import { overridesPreferences } from './preferences';
 
+async function registerServiceWorker() {
+  if (!import.meta.env.PROD || !window.isSecureContext || !('serviceWorker' in navigator)) return;
+
+  const scope = new URL(import.meta.env.BASE_URL, window.location.origin);
+  if (scope.origin !== window.location.origin) return;
+
+  try {
+    await navigator.serviceWorker.register(new URL('sw.js', scope), {
+      scope: scope.pathname,
+      updateViaCache: 'none',
+    });
+  } catch {
+    // A WebView can disable service workers without affecting the app.
+  }
+}
+
 /**
  * 应用初始化完成之后再进行页面加载渲染
  */
@@ -26,6 +42,7 @@ async function initApplication() {
 
   // 移除并销毁loading
   unmountGlobalLoading();
+  void registerServiceWorker();
 }
 
 initApplication();

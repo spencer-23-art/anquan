@@ -1,10 +1,8 @@
-from datetime import datetime
-
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from app.database import SessionLocal
-from app.models.work_permit import WARNING_THRESHOLD_PERCENT, PermitStatus, WorkPermit
-from app.services.task_push import deliver_task_pushes
+from app.models.work_permit import PermitStatus, WorkPermit
+from app.services.permit_clock import permit_now, refresh_permit_status
 
 scheduler = BackgroundScheduler()
 
@@ -13,24 +11,13 @@ def scan_permits():
     """扫描并更新票证状态"""
     db = SessionLocal()
     try:
-        now = datetime.utcnow()
+        now = permit_now()
         active_permits = db.query(WorkPermit).filter(
             WorkPermit.status.in_([PermitStatus.ACTIVE, PermitStatus.WARNING])
         ).all()
 
         for permit in active_permits:
-            total_duration = (permit.end_time - permit.start_time).total_seconds()
-            remaining = (permit.end_time - now).total_seconds()
-
-            if remaining <= 0:
-                permit.status = PermitStatus.EXPIRED
-                continue
-
-            remaining_percent = (remaining / total_duration * 100) if total_duration > 0 else 0
-            if remaining_percent < WARNING_THRESHOLD_PERCENT:
-                permit.status = PermitStatus.WARNING
-            else:
-                permit.status = PermitStatus.ACTIVE
+            refresh_permit_status(permit, now)
 
         db.commit()
     except Exception as e:
@@ -49,7 +36,6 @@ def start_scheduler():
         id="permit_scanner",
         replace_existing=True,
     )
-    scheduler.add_job(deliver_task_pushes, "interval", seconds=15, id="task_push", replace_existing=True)
     scheduler.start()
 
 

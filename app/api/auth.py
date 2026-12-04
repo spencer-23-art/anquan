@@ -1,6 +1,9 @@
 ﻿from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from datetime import datetime, timedelta
+from collections import OrderedDict
+from datetime import datetime
+from threading import Lock
+from time import monotonic
 import unicodedata
 
 from app.api.deps import get_current_user, get_db
@@ -12,7 +15,9 @@ router = APIRouter(tags=["auth"])
 
 MAX_LOGIN_FAILURES = 5
 LOGIN_LOCK_MINUTES = 10
-_login_failures: dict[str, list[datetime]] = {}
+MAX_TRACKED_LOGINS = 4096
+_login_failures: OrderedDict[str, list[float]] = OrderedDict()
+_login_lock = Lock()
 
 
 def normalize_username(username: str) -> str:
@@ -20,10 +25,6 @@ def normalize_username(username: str) -> str:
     return "".join(
         char for char in text if not char.isspace() and unicodedata.category(char) != "Cf"
     ).lower()
-
-
-def _login_key(username: str) -> str:
-    return normalize_username(username)
 
 
 def _find_user_by_username(db: Session, username: str) -> User | None:
@@ -38,12 +39,20 @@ def _find_user_by_username(db: Session, username: str) -> User | None:
     return None
 
 
+def _prune_login_failures(cutoff: float) -> None:
+    while _login_failures:
+        recent = next(iter(_login_failures.values()))
+        if recent[-1] > cutoff and len(_login_failures) <= MAX_TRACKED_LOGINS:
+            break
+        _login_failures.popitem(last=False)
+
+
 def _assert_login_not_locked(username: str) -> None:
-    key = _login_key(username)
-    cutoff = datetime.utcnow() - timedelta(minutes=LOGIN_LOCK_MINUTES)
-    recent_failures = [item for item in _login_failures.get(key, []) if item > cutoff]
-    _login_failures[key] = recent_failures
-    if len(recent_failures) >= MAX_LOGIN_FAILURES:
+    cutoff = monotonic() - LOGIN_LOCK_MINUTES * 60
+    with _login_lock:
+        _prune_login_failures(cutoff)
+        count = sum(item > cutoff for item in _login_failures.get(normalize_username(username), ()))
+    if count >= MAX_LOGIN_FAILURES:
         raise HTTPException(
             status_code=429,
             detail="Login locked temporarily after too many failed attempts",
@@ -51,17 +60,26 @@ def _assert_login_not_locked(username: str) -> None:
 
 
 def _record_login_failure(username: str) -> None:
-    key = _login_key(username)
-    _login_failures.setdefault(key, []).append(datetime.utcnow())
+    key = normalize_username(username)
+    now = monotonic()
+    cutoff = now - LOGIN_LOCK_MINUTES * 60
+    with _login_lock:
+        recent = [item for item in _login_failures.get(key, ()) if item > cutoff]
+        _login_failures[key] = [*recent[-(MAX_LOGIN_FAILURES - 1):], now]
+        _login_failures.move_to_end(key)
+        _prune_login_failures(cutoff)
 
 
 def _clear_login_failures(username: str) -> None:
-    _login_failures.pop(_login_key(username), None)
+    with _login_lock:
+        _login_failures.pop(normalize_username(username), None)
 
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def register(data: UserRegister, db: Session = Depends(get_db)):
     username = unicodedata.normalize("NFKC", data.username).strip()
+    if not normalize_username(username):
+        raise HTTPException(status_code=422, detail="用户名不能为空")
     existing = _find_user_by_username(db, username)
     if existing:
         raise HTTPException(status_code=400, detail="Username already exists")

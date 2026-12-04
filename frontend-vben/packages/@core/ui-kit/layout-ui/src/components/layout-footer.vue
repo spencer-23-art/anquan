@@ -25,8 +25,9 @@ const props = withDefaults(defineProps<Props>(), {
 const style = computed((): CSSProperties => {
   const { fixed, height, show, width, zIndex } = props;
   return {
+    bottom: fixed ? 'var(--app-safe-bottom, 0px)' : undefined,
     height: `${height}px`,
-    marginBottom: show ? '0' : `-${height}px`,
+    marginBottom: show ? '0' : `calc(-${height}px - var(--app-safe-bottom, 0px))`,
     position: fixed ? 'fixed' : 'static',
     width,
     zIndex,

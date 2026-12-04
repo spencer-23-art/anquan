@@ -1,8 +1,0 @@
-services:
-  app:
-    secrets:
-      - enterprise_push_app_key
-
-secrets:
-  enterprise_push_app_key:
-    file: ${ENTERPRISE_PUSH_KEY_PATH:-/etc/anquan/secrets/enterprise_push_app_key}

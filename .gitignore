@@ -1,6 +1,11 @@
 # Environment
 .env
+.env.*
+!.env.example
 !frontend-vben/apps/web-antd/.env
+!frontend-vben/apps/web-antd/.env.development
+!frontend-vben/apps/web-antd/.env.production
+!frontend-vben/apps/web-antd/.env.test
 
 # Python
 __pycache__/
@@ -47,3 +52,6 @@ web-shell/android/local.properties
 *.keystore
 *.p12
 *.mobileprovision
+*.pem
+*.key
+credentials.json
